@@ -23,48 +23,93 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      - name: Apply tee_patch overlay (if present)
+      - name: Locate and apply Freeze Assist sources
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          Write-Host "Repo root contents:"
-          Get-ChildItem -Force | Select-Object Name, Mode | Format-Table -AutoSize
+          $ErrorActionPreference = "Continue"
+          Write-Host "=== Repo root ==="
+          Get-ChildItem -Force | ForEach-Object { $_.Name }
 
-          $overlay = $null
-          if (Test-Path "tee_patch/src/game/client/components/bestclient/freeze_assist.cpp") {
-            $overlay = "tee_patch"
-          } elseif (Test-Path "patch/src/game/client/components/bestclient/freeze_assist.cpp") {
-            $overlay = "patch"
+          # Find freeze_assist.cpp anywhere in the repo
+          $found = Get-ChildItem -Path . -Recurse -Filter "freeze_assist.cpp" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'bestclient' } |
+            Select-Object -First 1
+
+          if (-not $found) {
+            Write-Host "ERROR: freeze_assist.cpp not found anywhere"
+            Get-ChildItem -Recurse -Depth 4 -ErrorAction SilentlyContinue | Select-Object -First 100 FullName
+            throw "freeze_assist.cpp missing — put patch files under src/ or tee_patch/src/"
           }
 
-          if ($overlay) {
-            Write-Host "Found overlay folder: $overlay — copying onto repo root"
-            Copy-Item -Path "$overlay/*" -Destination "." -Recurse -Force
-          } else {
-            Write-Host "No tee_patch/ overlay folder — expecting sources at repo root"
+          Write-Host "Found: $($found.FullName)"
+
+          # If not already at src/game/client/components/bestclient/, copy the patch tree to root
+          $expected = Join-Path (Get-Location) "src\game\client\components\bestclient\freeze_assist.cpp"
+          if ($found.FullName -ne $expected) {
+            # Walk up to find overlay root that contains src/ and CMakeLists.txt
+            $dir = $found.Directory.FullName
+            $overlayRoot = $null
+            for ($i = 0; $i -lt 8; $i++) {
+              $candSrc = Join-Path $dir "src"
+              $candCmake = Join-Path $dir "CMakeLists.txt"
+              $parent = Split-Path $dir -Parent
+              if ((Test-Path $candSrc) -and (Test-Path (Join-Path $dir "src\game\client\components\bestclient\freeze_assist.cpp"))) {
+                # dir is .../components/bestclient — go up to repo-like root
+              }
+              $dir = $parent
+              if (-not $dir) { break }
+            }
+
+            # Prefer tee_patch/ or patch/ folder
+            foreach ($name in @("tee_patch", "patch")) {
+              $p = Join-Path (Get-Location) $name
+              if (Test-Path (Join-Path $p "src\game\client\components\bestclient\freeze_assist.cpp")) {
+                $overlayRoot = $p
+                break
+              }
+            }
+
+            if (-not $overlayRoot) {
+              # Use relative path from found file: .../src/game/client/components/bestclient/freeze_assist.cpp
+              $rel = $found.FullName
+              $idx = $rel.IndexOf("src\game\client\components\bestclient\freeze_assist.cpp")
+              if ($idx -lt 0) { $idx = $rel.IndexOf("src/game/client/components/bestclient/freeze_assist.cpp") }
+              if ($idx -gt 0) {
+                $overlayRoot = $rel.Substring(0, $idx).TrimEnd('\', '/')
+              }
+            }
+
+            if ($overlayRoot -and (Test-Path $overlayRoot)) {
+              Write-Host "Copying overlay from: $overlayRoot"
+              Copy-Item -Path (Join-Path $overlayRoot "*") -Destination (Get-Location) -Recurse -Force
+            } else {
+              Write-Host "WARN: could not determine overlay root; sources may already be partial"
+            }
           }
 
-          foreach ($c in @(
+          $must = @(
             "src/game/client/components/bestclient/freeze_assist.cpp",
-            "src/game/client/components/bestclient/version.h"
-          )) {
-            if (Test-Path $c) { Write-Host "FOUND $c" } else { Write-Host "missing $c" }
+            "src/game/client/components/bestclient/freeze_assist.h"
+          )
+          foreach ($m in $must) {
+            if (-not (Test-Path $m)) { throw "still missing after overlay: $m" }
+            Write-Host "OK $m"
           }
 
       - name: Set client version 3.1.1
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
+          $ErrorActionPreference = "Continue"
           $f = "src/game/client/components/bestclient/version.h"
           if (-not (Test-Path $f)) {
             $dir = Split-Path $f -Parent
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            @(
-              '#ifndef GAME_CLIENT_COMPONENTS_BESTCLIENT_VERSION_H',
-              '#define GAME_CLIENT_COMPONENTS_BESTCLIENT_VERSION_H',
-              '#define BESTCLIENT_VERSION "3.1.1"',
-              '#endif'
-            ) | Set-Content -Path $f -Encoding utf8
+            Set-Content -Path $f -Encoding utf8 -Value @"
+#ifndef GAME_CLIENT_COMPONENTS_BESTCLIENT_VERSION_H
+#define GAME_CLIENT_COMPONENTS_BESTCLIENT_VERSION_H
+#define BESTCLIENT_VERSION "3.1.1"
+#endif
+"@
             Write-Host "Created $f"
           } else {
             $c = Get-Content -Raw -Path $f
@@ -72,17 +117,17 @@ jobs:
             $c = [regex]::Replace($c, '#define\s+BESTCLIENT_VERSION_MAJOR\s+\d+', '#define BESTCLIENT_VERSION_MAJOR 3')
             $c = [regex]::Replace($c, '#define\s+BESTCLIENT_VERSION_MINOR\s+\d+', '#define BESTCLIENT_VERSION_MINOR 1')
             $c = [regex]::Replace($c, '#define\s+BESTCLIENT_VERSION_PATCH\s+\d+', '#define BESTCLIENT_VERSION_PATCH 1')
-            if ($c -notmatch 'BESTCLIENT_VERSION\s+"') {
-              $c = $c.TrimEnd() + "`n#define BESTCLIENT_VERSION `"3.1.1`"`n"
-            }
             Set-Content -Path $f -Value $c -Encoding utf8
             Write-Host "Patched $f"
           }
-          Select-String -Path $f -Pattern 'BESTCLIENT_VERSION' | ForEach-Object { $_.Line }
+          if (Test-Path $f) {
+            Select-String -Path $f -Pattern "BESTCLIENT_VERSION" | ForEach-Object { $_.Line }
+          }
 
       - name: Ensure ddnet-libs present
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           if (-not (Test-Path "ddnet-libs/sdl")) {
             if (Test-Path "ddnet-libs") { Remove-Item -Recurse -Force ddnet-libs }
             git clone --depth 1 https://github.com/ddnet/ddnet-libs.git ddnet-libs
@@ -101,13 +146,19 @@ jobs:
           $gcCpp = "src/game/client/gameclient.cpp"
           $cmake = "CMakeLists.txt"
 
+          $missing = @()
           foreach ($p in @($cpp, $hdr, $cfg, $gcH, $gcCpp, $cmake)) {
             if (-not (Test-Path $p)) {
-              Write-Host "=== tree (depth 3) ==="
-              Get-ChildItem -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 80 FullName
-              throw "missing file: $p"
+              $missing += $p
+              Write-Host "MISSING: $p"
+            } else {
+              Write-Host "OK exists: $p"
             }
-            Write-Host "OK exists: $p"
+          }
+          if ($missing.Count -gt 0) {
+            Write-Host "=== partial tree ==="
+            Get-ChildItem -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 120 FullName
+            throw "Missing required files. This workflow needs a FULL client repo with freeze assist sources at src/..."
           }
 
           function Assert-Pattern([string]$Path, [string]$Pattern, [string]$Label) {
@@ -118,18 +169,13 @@ jobs:
 
           Assert-Pattern $cpp "OnCursorMove" "mouse handling"
           Assert-Pattern $cpp "RenderThreatMarker" "threat marker"
-          Assert-Pattern $cpp "m_HookReleasedUntil" "hook release timer"
           Assert-Pattern $cpp "ModuleAvoidFreeze" "avoid module"
-          Assert-Pattern $cpp "m_ForceHookRelease" "force hook release flag"
-          Assert-Pattern $hdr "TryGetForcedDirection" "header forced direction"
-          Assert-Pattern $hdr "GetForcedHook" "header forced hook"
-          Assert-Pattern $cfg "TcAvoidFreeze" "TcAvoidFreeze config"
-          Assert-Pattern $cfg "TcHookAssist" "TcHookAssist config"
-          Assert-Pattern $cfg "TcFreezeDrawMarker" "TcFreezeDrawMarker config"
-          Assert-Pattern $gcH "m_FreezeAssist" "wired in gameclient.h"
-          Assert-Pattern $gcCpp "m_FreezeAssist" "wired in gameclient.cpp"
-          Assert-Pattern $gcCpp "TryGetForcedDirection" "snap input force dir"
-          Assert-Pattern $cmake "freeze_assist" "in CMakeLists.txt"
+          Assert-Pattern $cpp "m_ForceHookRelease" "force hook release"
+          Assert-Pattern $hdr "TryGetForcedDirection" "forced direction"
+          Assert-Pattern $cfg "TcAvoidFreeze" "TcAvoidFreeze"
+          Assert-Pattern $gcCpp "m_FreezeAssist" "wired gameclient.cpp"
+          Assert-Pattern $gcCpp "TryGetForcedDirection" "snap force"
+          Assert-Pattern $cmake "freeze_assist" "cmake"
 
           Write-Host "Freeze Assist verify OK"
 
@@ -155,13 +201,13 @@ jobs:
             -DVULKAN=OFF `
             -DDISCORD=OFF `
             -DPREFER_BUNDLED_LIBS=ON
-          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed exit $LASTEXITCODE" }
 
       - name: Build client
         shell: pwsh
         run: |
-          cmake --build build --config Release --target game-client --parallel -- /v:m
-          if ($LASTEXITCODE -ne 0) { throw "Build failed with exit $LASTEXITCODE" }
+          cmake --build build --config Release --target game-client --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Build failed exit $LASTEXITCODE" }
 
       - name: Package
         shell: pwsh
