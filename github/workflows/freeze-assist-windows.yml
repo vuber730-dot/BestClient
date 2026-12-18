@@ -1,0 +1,101 @@
+name: Build Teeclient Freeze Assist (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_HTTP_MULTIPLEXING: false
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Ensure ddnet-libs present
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "ddnet-libs/sdl")) {
+            if (Test-Path "ddnet-libs") { Remove-Item -Recurse -Force ddnet-libs }
+            git clone --depth 1 https://github.com/ddnet/ddnet-libs.git ddnet-libs
+          }
+
+      - name: Verify Freeze Assist sources
+        shell: pwsh
+        run: |
+          $cpp = "src/game/client/components/bestclient/freeze_assist.cpp"
+          $hdr = "src/game/client/components/bestclient/freeze_assist.h"
+          $cfg = "src/engine/shared/config_variables_bestclient.h"
+
+          if (-not (Test-Path $cpp)) { throw "missing freeze_assist.cpp" }
+          if (-not (Test-Path $hdr)) { throw "missing freeze_assist.h" }
+          if (-not (Test-Path $cfg)) { throw "missing config_variables_bestclient.h" }
+
+          if (-not (Select-String -Path $cpp -Pattern "OnCursorMove" -Quiet)) { throw "no mouse handling" }
+          if (-not (Select-String -Path $cpp -Pattern "АВОЙД ФРИЗ" -Quiet)) { throw "no RU UI" }
+          if (-not (Select-String -Path $cpp -Pattern "RenderThreatMarker" -Quiet)) { throw "no threat marker" }
+          if (-not (Select-String -Path $cpp -Pattern "m_HookReleasedUntil" -Quiet)) { throw "no hook release timer" }
+
+          if (-not (Select-String -Path $cfg -Pattern "TcAvoidFreeze" -Quiet)) { throw "missing TcAvoidFreeze config" }
+          if (-not (Select-String -Path $cfg -Pattern "TcHookAssist" -Quiet)) { throw "missing TcHookAssist config" }
+          if (-not (Select-String -Path $cfg -Pattern "TcFreezeDrawMarker" -Quiet)) { throw "missing TcFreezeDrawMarker config" }
+
+          if (-not (Select-String -Path "src/game/client/gameclient.h" -Pattern "m_FreezeAssist" -Quiet)) { throw "not wired in gameclient.h" }
+          if (-not (Select-String -Path "src/game/client/gameclient.cpp" -Pattern "m_FreezeAssist" -Quiet)) { throw "not wired in gameclient.cpp" }
+          if (-not (Select-String -Path "CMakeLists.txt" -Pattern "freeze_assist" -Quiet)) { throw "not in CMakeLists.txt" }
+
+          Write-Host "Freeze Assist verify OK"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Configure CMake
+        shell: pwsh
+        run: >
+          cmake -S . -B build -A x64
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=.
+          -DDEV=OFF
+          -DCLIENT=ON
+          -DSERVER=OFF
+          -DTOOLS=OFF
+          -DVIDEORECORDER=OFF
+          -DVULKAN=OFF
+          -DDISCORD=OFF
+          -DPREFER_BUNDLED_LIBS=ON
+
+      - name: Build client
+        shell: pwsh
+        run: cmake --build build --config Release --target game-client --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target package_default --parallel
+          Get-ChildItem -Path build -Recurse -Filter "DDNet.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+
+      - name: Upload DDNet.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Teeclient-FreezeAssist-Windows-x64
+          path: |
+            build/DDNet.exe
+            build/**/DDNet.exe
+          if-no-files-found: warn
+          retention-days: 14

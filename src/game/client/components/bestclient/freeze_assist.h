@@ -16,8 +16,8 @@ public:
 		bool m_Valid = false;
 		vec2 m_IcePos = vec2(0.f, 0.f);
 		float m_Dist = 1e9f;
-		float m_Approach = 0.f;
-		int m_EscapeDir = 0;
+		float m_Approach = 0.f; // positive = closing in
+		int m_EscapeDir = 0; // -1 left, +1 right
 	};
 
 private:
@@ -30,15 +30,18 @@ private:
 	float m_AvoidHoldUntil = 0.f;
 	float m_AvoidCooldownUntil = 0.f;
 	bool m_AvoidActive = false;
+	SThreat m_LastThreat;
 
 	// Hook Assist
 	float m_HookThreatSince = -1.f;
 	bool m_HookActive = false;
 	bool m_HookJustReleased = false;
+	float m_HookReleasedUntil = 0.f;
 
 	CButtonContainer m_BtnAvoid;
 	CButtonContainer m_BtnHook;
 	CButtonContainer m_BtnAlert;
+	CButtonContainer m_BtnMarker;
 	CButtonContainer m_BtnClose;
 	CButtonContainer m_SlAvoidRadius;
 	CButtonContainer m_SlAvoidLookahead;
@@ -57,6 +60,7 @@ private:
 	void SetMenuOpen(bool Open);
 	void RenderMenu(const CUIRect &Screen);
 	void RenderAlert(const CUIRect &Screen, float Alpha) const;
+	void RenderThreatMarker() const;
 
 public:
 	int Sizeof() const override { return sizeof(*this); }
