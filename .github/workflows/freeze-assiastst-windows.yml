@@ -1,0 +1,77 @@
+name: Build Teeclient Freeze Assist (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_HTTP_MULTIPLEXING: false
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Ensure ddnet-libs present
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "ddnet-libs/sdl")) {
+            if (Test-Path "ddnet-libs") { Remove-Item -Recurse -Force ddnet-libs }
+            git clone --depth 1 https://github.com/ddnet/ddnet-libs.git ddnet-libs
+          }
+
+      - name: Verify Teeclient active assist
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path "src/game/client/components/bestclient/freeze_assist.cpp" -Pattern "ApplyAssists" -Quiet)) { throw "missing ApplyAssists" }
+          if (-not (Select-String -Path "src/game/client/components/bestclient/freeze_assist.cpp" -Pattern "m_Jump" -Quiet)) { throw "missing auto-jump" }
+          if (-not (Select-String -Path "src/engine/shared/config_variables_bestclient.h" -Pattern "TcFreezeHookHoldMs" -Quiet)) { throw "missing hold ms config" }
+          Write-Host "OK"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=. -DDEV=OFF -DCLIENT=ON
+          -DSERVER=OFF -DTOOLS=OFF -DVIDEORECORDER=OFF -DVULKAN=OFF
+          -DDISCORD=OFF -DPREFER_BUNDLED_LIBS=ON
+
+      - name: Build client
+        shell: pwsh
+        run: cmake --build build --config Release --target game-client --parallel
+
+      - name: Package
+        shell: pwsh
+        run: cmake --build build --config Release --target package_default --parallel
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Teeclient-Windows-x64
+          path: |
+            build/*.zip
+            build/DDNet.exe
+            build/**/DDNet.exe
+          if-no-files-found: warn
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Teeclient-DDNet-exe
+          path: |
+            build/DDNet.exe
+            build/**/DDNet.exe
+          if-no-files-found: warn
+          retention-days: 14
