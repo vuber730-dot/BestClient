@@ -11,9 +11,11 @@ class CFreezeAssist : public CComponent
 	CButtonContainer m_AvoidFreezeButton;
 	CButtonContainer m_HookAssistButton;
 	CButtonContainer m_CloseButton;
+	CButtonContainer m_AvoidRadiusSlider;
+	CButtonContainer m_HookRadiusSlider;
 
 	bool IsFreezeNear(vec2 Pos, float Radius) const;
-	void RenderPanel(const CUIRect &Screen, bool FreezeNear, bool HookHeld);
+	void RenderPanel(const CUIRect &Screen, bool FreezeNearAvoid, bool FreezeNearHook, bool HookHeld);
 
 public:
 	int Sizeof() const override { return sizeof(*this); }

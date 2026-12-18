@@ -684,3 +684,5 @@ MACRO_CONFIG_INT(BcProfiler, bc_profiler, 0, 0, 1, CFGFLAG_CLIENT, "Show the Bes
 // Freeze Assist
 MACRO_CONFIG_INT(FreezeAssistAvoidWarnings, freeze_assist_avoid_warnings, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show warnings when Freeze tiles are nearby")
 MACRO_CONFIG_INT(FreezeAssistHookWarnings, freeze_assist_hook_warnings, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show Hook warnings when Freeze tiles are nearby")
+MACRO_CONFIG_INT(FreezeAssistAvoidRadius, freeze_assist_avoid_radius, 58, 20, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Avoid Freeze detection radius in pixels")
+MACRO_CONFIG_INT(FreezeAssistHookRadius, freeze_assist_hook_radius, 58, 20, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hook Assist detection radius in pixels")
