@@ -128,7 +128,6 @@ bool CFreezeAssist::OnInput(const IInput::CEvent &Event)
 			return false;
 		if(GameClient()->m_Chat.IsActive() || GameClient()->m_GameConsole.IsActive())
 			return false;
-		// Don't fight the main settings menu
 		if(GameClient()->m_Menus.IsActive())
 			return false;
 
@@ -145,7 +144,12 @@ bool CFreezeAssist::OnInput(const IInput::CEvent &Event)
 		return true;
 	}
 
-	// Forward mouse clicks / keys to UI (checkboxes, sliders)
+	// Before click/key: pin UI mouse to our cursor so hit-tests match what you see
+	{
+		const vec2 Cur = Ui()->MousePos();
+		Ui()->OnCursorMove(m_MenuCursor.x - Cur.x, m_MenuCursor.y - Cur.y);
+	}
+	// Feed into UI (mouse down/up drives DoButton_CheckBox / scrollbars on next render)
 	Ui()->OnInput(Event);
 	return true;
 }
@@ -263,25 +267,25 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	// One step from freeze edge (~half tile). Farther than this → do nothing.
-	const float SafeDist = 28.0f;
-	const float TriggerDist = std::min((float)g_Config.m_TcAvoidRadius, 48.0f);
-	const int Lookahead = std::min(g_Config.m_TcAvoidLookahead, 5);
-
-	const SThreat Threat = EvaluateThreat(Pos, Vel, TriggerDist, (float)Lookahead);
+	// Threat = the freeze tile itself (0 blocks away), not "3 tiles early".
+	// Tee body ~28px; intervene only when overlapping / kissing the ice edge.
+	const float TouchDist = 16.0f; // almost on the freeze pixel
+	const float TriggerDist = 32.0f; // one tile max look
+	const SThreat Threat = EvaluateThreat(Pos, Vel, TriggerDist, 2.f);
 	m_LastThreat = Threat;
 
-	// Already a step away — stand, do not run off for hundreds of blocks
-	if(!Threat.m_Valid || Threat.m_Dist >= SafeDist)
+	if(!Threat.m_Valid || Threat.m_Dist > TouchDist)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
 
-	// Short hold only while still inside the danger zone
+	// Micro-hold: only a few ticks so the player still owns most of the movement
 	if(m_AvoidDir != 0 && Now < m_AvoidHoldUntil)
 	{
-		Input.m_Direction = m_AvoidDir;
+		// If player is already holding the safe direction, don't override
+		if(Input.m_Direction == 0 || Input.m_Direction == m_AvoidDir)
+			Input.m_Direction = m_AvoidDir;
 		m_AvoidActive = true;
 		return;
 	}
@@ -292,39 +296,31 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	const float SpeedX = std::fabs(Vel.x);
-	const float MinSpeed = (float)g_Config.m_TcAvoidMinSpeed / 50.0f;
-	const bool ClosingIn = Threat.m_Approach > 10.0f || Threat.m_Dist < SafeDist * 0.75f;
-	const bool FastEnough = SpeedX >= MinSpeed * 0.3f;
 	const bool PressingInto =
 		(Input.m_Direction > 0 && Threat.m_EscapeDir < 0) ||
 		(Input.m_Direction < 0 && Threat.m_EscapeDir > 0);
+	const bool ClosingIn = Threat.m_Approach > 8.0f;
 	const bool AlreadyEscaping =
 		(Input.m_Direction > 0 && Threat.m_EscapeDir > 0) ||
 		(Input.m_Direction < 0 && Threat.m_EscapeDir < 0);
 
-	if(AlreadyEscaping)
+	// Player already correcting or not walking into ice → leave control to them
+	if(AlreadyEscaping || (!PressingInto && !ClosingIn && Input.m_Direction != 0))
 	{
 		m_AvoidDir = 0;
 		return;
 	}
-	if(!PressingInto && !ClosingIn)
-	{
-		m_AvoidDir = 0;
-		return;
-	}
-	if(!FastEnough && !PressingInto)
+	// Idle next to freeze is fine unless velocity is carrying into it
+	if(Input.m_Direction == 0 && !ClosingIn && Threat.m_Dist > 10.0f)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
 
-	// Tiny step off the edge, then stop (max ~70ms)
+	// Soft tap only (~2–3 ticks), then cooldown — gameplay stays on the tee
 	m_AvoidDir = Threat.m_EscapeDir;
-	const float HoldSec = std::min(g_Config.m_TcAvoidHoldMs, 70) / 1000.0f;
-	const float CoolSec = std::max(g_Config.m_TcAvoidCooldownMs, 100) / 1000.0f;
-	m_AvoidHoldUntil = Now + HoldSec;
-	m_AvoidCooldownUntil = m_AvoidHoldUntil + CoolSec;
+	m_AvoidHoldUntil = Now + 0.04f; // ~40ms
+	m_AvoidCooldownUntil = Now + 0.14f; // short pause so it doesn't spam
 	Input.m_Direction = m_AvoidDir;
 	m_AvoidActive = true;
 }
@@ -484,155 +480,138 @@ void CFreezeAssist::RenderThreatMarker() const
 
 void CFreezeAssist::RenderMenu(const CUIRect &Screen)
 {
-	// Modern dark + violet panel
-	const float W = 720.0f;
-	const float H = 460.0f;
-	CUIRect Root = {(Screen.w - W) * 0.5f, std::max(10.0f, (Screen.h - H) * 0.5f), W, H};
+	// CS-style overlay: dark translucent panel, thin border, left nav | right settings
+	const float W = 780.0f;
+	const float H = 420.0f;
+	CUIRect Root = {(Screen.w - W) * 0.5f, std::max(12.0f, (Screen.h - H) * 0.5f), W, H};
 
-	// Outer frame
-	Root.Draw(ColorRGBA(0.06f, 0.05f, 0.10f, 0.98f), IGraphics::CORNER_ALL, 12.0f);
-	// Accent border strip on left
-	CUIRect Accent = Root;
-	Accent.w = 3.0f;
-	Accent.Draw(ColorRGBA(0.55f, 0.30f, 0.95f, 0.95f), IGraphics::CORNER_L, 12.0f);
-
-	CUIRect Body = Root;
-	Body.Margin(12.0f, &Body);
-
-	// Sidebar
-	CUIRect Sidebar, Main;
-	Body.VSplitLeft(150.0f, &Sidebar, &Main);
-	Main.VMargin(10.0f, &Main);
-
-	Sidebar.Draw(ColorRGBA(0.08f, 0.07f, 0.12f, 0.95f), IGraphics::CORNER_ALL, 8.0f);
-	Sidebar.Margin(10.0f, &Sidebar);
-
-	CUIRect Row;
-	Sidebar.HSplitTop(28.0f, &Row, &Sidebar);
-	Ui()->DoLabel(&Row, "Teeclient", 16.0f, TEXTALIGN_ML);
-	Sidebar.HSplitTop(4.0f, nullptr, &Sidebar);
-	Sidebar.HSplitTop(14.0f, &Row, &Sidebar);
-	Ui()->DoLabel(&Row, "Freeze Assist", 10.0f, TEXTALIGN_ML);
-	Sidebar.HSplitTop(16.0f, nullptr, &Sidebar);
-
-	// Sidebar sections (visual only)
-	Sidebar.HSplitTop(26.0f, &Row, &Sidebar);
-	Row.Draw(ColorRGBA(0.35f, 0.18f, 0.65f, 0.55f), IGraphics::CORNER_ALL, 6.0f);
-	Row.VMargin(8.0f, &Row);
-	Ui()->DoLabel(&Row, "Главная", 11.0f, TEXTALIGN_ML);
-	Sidebar.HSplitTop(6.0f, nullptr, &Sidebar);
-	Sidebar.HSplitTop(22.0f, &Row, &Sidebar);
-	Row.VMargin(8.0f, &Row);
-	Ui()->DoLabel(&Row, "Авойд Фриз", 11.0f, TEXTALIGN_ML);
-	Sidebar.HSplitTop(4.0f, nullptr, &Sidebar);
-	Sidebar.HSplitTop(22.0f, &Row, &Sidebar);
-	Row.VMargin(8.0f, &Row);
-	Ui()->DoLabel(&Row, "Хук Асист", 11.0f, TEXTALIGN_ML);
-
-	Sidebar.HSplitBottom(40.0f, &Sidebar, &Row);
-	Row.HSplitTop(14.0f, &Row, nullptr);
-	Ui()->DoLabel(&Row, "Delete / Esc", 9.0f, TEXTALIGN_ML);
-
-	// Header
-	Main.HSplitTop(22.0f, &Row, &Main);
-	Ui()->DoLabel(&Row, "ГЛАВНАЯ", 15.0f, TEXTALIGN_ML);
-	Main.HSplitTop(3.0f, nullptr, &Main);
-	Main.HSplitTop(14.0f, &Row, &Main);
-	Ui()->DoLabel(&Row, "Добро пожаловать в Teeclient", 10.0f, TEXTALIGN_ML);
-	Main.HSplitTop(12.0f, nullptr, &Main);
-
-	// Two cards
-	CUIRect LeftCard, RightCard;
-	Main.HSplitTop(270.0f, &Row, &Main);
-	Row.VSplitMid(&LeftCard, &RightCard, 12.0f);
-
-	auto DrawCardHeader = [&](CUIRect &Card, const char *pTitle) {
-		Card.Draw(ColorRGBA(0.09f, 0.08f, 0.14f, 0.96f), IGraphics::CORNER_ALL, 10.0f);
-		Card.Margin(12.0f, &Card);
-		CUIRect Head;
-		Card.HSplitTop(22.0f, &Head, &Card);
-		Ui()->DoLabel(&Head, pTitle, 13.0f, TEXTALIGN_ML);
-		Card.HSplitTop(8.0f, nullptr, &Card);
-	};
-
-	// —— Avoid card ——
+	// Outer fill
+	Root.Draw(ColorRGBA(0.08f, 0.09f, 0.10f, 0.82f), IGraphics::CORNER_ALL, 6.0f);
+	// Thin light border
 	{
-		CUIRect Card = LeftCard;
-		DrawCardHeader(Card, "АВОЙД ФРИЗ");
-
-		CUIRect Line;
-		Card.HSplitTop(22.0f, &Line, &Card);
-		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnAvoid, "Включено", g_Config.m_TcAvoidFreeze, &Line))
-			g_Config.m_TcAvoidFreeze = !g_Config.m_TcAvoidFreeze;
-		Card.HSplitTop(8.0f, nullptr, &Card);
-
-		Card.HSplitTop(22.0f, &Line, &Card);
-		Ui()->DoScrollbarOption(&m_SlAvoidRadius, &g_Config.m_TcAvoidRadius, &Line, "Дистанция", 24, 220, &CUi::ms_LinearScrollbarScale, 0u, "px");
-		Card.HSplitTop(6.0f, nullptr, &Card);
-
-		Card.HSplitTop(22.0f, &Line, &Card);
-		Ui()->DoScrollbarOption(&m_SlAvoidLookahead, &g_Config.m_TcAvoidLookahead, &Line, "Скорость реакции", 2, 20, &CUi::ms_LinearScrollbarScale, 0u, "");
-		Card.HSplitTop(6.0f, nullptr, &Card);
-
-		Card.HSplitTop(22.0f, &Line, &Card);
-		Ui()->DoScrollbarOption(&m_SlAvoidMinSpeed, &g_Config.m_TcAvoidMinSpeed, &Line, "Чувствительность", 0, 400, &CUi::ms_LinearScrollbarScale, 0u, "");
-		Card.HSplitTop(6.0f, nullptr, &Card);
-
-		Card.HSplitTop(22.0f, &Line, &Card);
-		Ui()->DoScrollbarOption(&m_SlAvoidHold, &g_Config.m_TcAvoidHoldMs, &Line, "Плавность", 40, 600, &CUi::ms_LinearScrollbarScale, 0u, "ms");
-		Card.HSplitTop(6.0f, nullptr, &Card);
-
-		Card.HSplitTop(22.0f, &Line, &Card);
-		Ui()->DoScrollbarOption(&m_SlAvoidCooldown, &g_Config.m_TcAvoidCooldownMs, &Line, "Пауза после", 0, 400, &CUi::ms_LinearScrollbarScale, 0u, "ms");
+		CUIRect B = Root;
+		B.Draw(ColorRGBA(0.85f, 0.85f, 0.88f, 0.35f), IGraphics::CORNER_ALL, 6.0f);
+		CUIRect Inner = Root;
+		Inner.Margin(1.2f, &Inner);
+		Inner.Draw(ColorRGBA(0.08f, 0.09f, 0.10f, 0.92f), IGraphics::CORNER_ALL, 5.0f);
 	}
 
-	// —— Hook card ——
-	{
-		CUIRect Card = RightCard;
-		DrawCardHeader(Card, "ХУК АСИСТ");
+	CUIRect Body = Root;
+	Body.Margin(10.0f, &Body);
 
+	CUIRect Nav, Content;
+	Body.VSplitLeft(168.0f, &Nav, &Content);
+
+	// Vertical divider
+	{
+		CUIRect Div = Content;
+		Div.x -= 1.0f;
+		Div.w = 1.0f;
+		Div.Draw(ColorRGBA(0.75f, 0.75f, 0.78f, 0.40f), 0, 0.0f);
+	}
+	Content.VMargin(14.0f, &Content);
+
+	Nav.Margin(8.0f, &Nav);
+	CUIRect Row;
+	Nav.HSplitTop(18.0f, &Row, &Nav);
+	Ui()->DoLabel(&Row, "FREEZE ASSIST", 11.0f, TEXTALIGN_ML);
+	Nav.HSplitTop(12.0f, nullptr, &Nav);
+
+	auto DrawNavItem = [&](CButtonContainer *pBtn, const char *pLabel, int TabId) {
+		CUIRect Item;
+		Nav.HSplitTop(32.0f, &Item, &Nav);
+		Nav.HSplitTop(6.0f, nullptr, &Nav);
+		const bool Active = m_MenuTab == TabId;
+		if(Active)
+			Item.Draw(ColorRGBA(0.20f, 0.22f, 0.26f, 0.95f), IGraphics::CORNER_ALL, 4.0f);
+		else if(Ui()->MouseInside(&Item))
+			Item.Draw(ColorRGBA(0.14f, 0.15f, 0.17f, 0.85f), IGraphics::CORNER_ALL, 4.0f);
+		// Invisible hit target over the row — keeps custom look, reliable click
+		if(GameClient()->m_Menus.DoButton_Menu(pBtn, " ", Active ? 1 : 0, &Item))
+			m_MenuTab = TabId;
+		CUIRect Label = Item;
+		Label.VMargin(10.0f, &Label);
+		Ui()->DoLabel(&Label, pLabel, 12.0f, TEXTALIGN_ML);
+	};
+
+	DrawNavItem(&m_BtnTabAvoid, "1  Авойд Фриз", 0);
+	DrawNavItem(&m_BtnTabHook, "2  Хук Асист", 1);
+
+	Nav.HSplitBottom(28.0f, &Nav, &Row);
+	Ui()->DoLabel(&Row, "Delete / Esc", 9.0f, TEXTALIGN_ML);
+
+	Content.HSplitTop(22.0f, &Row, &Content);
+	Ui()->DoLabel(&Row, m_MenuTab == 0 ? "АВОЙД ФРИЗ" : "ХУК АСИСТ", 15.0f, TEXTALIGN_ML);
+	Content.HSplitTop(4.0f, nullptr, &Content);
+	Content.HSplitTop(14.0f, &Row, &Content);
+	Ui()->DoLabel(&Row, m_MenuTab == 0 ? "Настройки модуля · микро-тап у края фриза" : "Настройки модуля · авто-отпуск хука", 10.0f, TEXTALIGN_ML);
+	Content.HSplitTop(16.0f, nullptr, &Content);
+
+	if(m_MenuTab == 0)
+	{
 		CUIRect Line;
-		Card.HSplitTop(22.0f, &Line, &Card);
+		Content.HSplitTop(26.0f, &Line, &Content);
+		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnAvoid, "Включено", g_Config.m_TcAvoidFreeze, &Line))
+			g_Config.m_TcAvoidFreeze = !g_Config.m_TcAvoidFreeze;
+		Content.HSplitTop(10.0f, nullptr, &Content);
+
+		Content.HSplitTop(26.0f, &Line, &Content);
+		Ui()->DoScrollbarOption(&m_SlAvoidRadius, &g_Config.m_TcAvoidRadius, &Line, "Дистанция", 24, 220, &CUi::ms_LinearScrollbarScale, 0u, "px");
+		Content.HSplitTop(8.0f, nullptr, &Content);
+
+		Content.HSplitTop(26.0f, &Line, &Content);
+		Ui()->DoScrollbarOption(&m_SlAvoidLookahead, &g_Config.m_TcAvoidLookahead, &Line, "Скорость реакции", 2, 20, &CUi::ms_LinearScrollbarScale, 0u, "");
+		Content.HSplitTop(8.0f, nullptr, &Content);
+
+		Content.HSplitTop(26.0f, &Line, &Content);
+		Ui()->DoScrollbarOption(&m_SlAvoidMinSpeed, &g_Config.m_TcAvoidMinSpeed, &Line, "Чувствительность", 0, 400, &CUi::ms_LinearScrollbarScale, 0u, "");
+		Content.HSplitTop(8.0f, nullptr, &Content);
+
+		Content.HSplitTop(26.0f, &Line, &Content);
+		Ui()->DoScrollbarOption(&m_SlAvoidHold, &g_Config.m_TcAvoidHoldMs, &Line, "Плавность", 40, 600, &CUi::ms_LinearScrollbarScale, 0u, "ms");
+		Content.HSplitTop(8.0f, nullptr, &Content);
+
+		Content.HSplitTop(26.0f, &Line, &Content);
+		Ui()->DoScrollbarOption(&m_SlAvoidCooldown, &g_Config.m_TcAvoidCooldownMs, &Line, "Пауза после", 0, 400, &CUi::ms_LinearScrollbarScale, 0u, "ms");
+	}
+	else
+	{
+		CUIRect Line;
+		Content.HSplitTop(26.0f, &Line, &Content);
 		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnHook, "Включено", g_Config.m_TcHookAssist, &Line))
 			g_Config.m_TcHookAssist = !g_Config.m_TcHookAssist;
-		Card.HSplitTop(8.0f, nullptr, &Card);
+		Content.HSplitTop(10.0f, nullptr, &Content);
 
-		Card.HSplitTop(22.0f, &Line, &Card);
+		Content.HSplitTop(26.0f, &Line, &Content);
 		Ui()->DoScrollbarOption(&m_SlHookRadius, &g_Config.m_TcHookRadius, &Line, "Дистанция", 24, 240, &CUi::ms_LinearScrollbarScale, 0u, "px");
-		Card.HSplitTop(6.0f, nullptr, &Card);
+		Content.HSplitTop(8.0f, nullptr, &Content);
 
-		Card.HSplitTop(22.0f, &Line, &Card);
+		Content.HSplitTop(26.0f, &Line, &Content);
 		Ui()->DoScrollbarOption(&m_SlHookPull, &g_Config.m_TcHookPullFactor, &Line, "Порог натяжения", 10, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
-		Card.HSplitTop(6.0f, nullptr, &Card);
+		Content.HSplitTop(8.0f, nullptr, &Content);
 
-		Card.HSplitTop(22.0f, &Line, &Card);
+		Content.HSplitTop(26.0f, &Line, &Content);
 		Ui()->DoScrollbarOption(&m_SlHookHold, &g_Config.m_TcHookHoldMs, &Line, "Задержка отпускания", 50, 1500, &CUi::ms_LinearScrollbarScale, 0u, "ms");
-		Card.HSplitTop(10.0f, nullptr, &Card);
+		Content.HSplitTop(12.0f, nullptr, &Content);
 
-		Card.HSplitTop(22.0f, &Line, &Card);
+		Content.HSplitTop(26.0f, &Line, &Content);
 		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnAlert, "Показывать алерт", g_Config.m_TcFreezeShowAlert, &Line))
 			g_Config.m_TcFreezeShowAlert = !g_Config.m_TcFreezeShowAlert;
-		Card.HSplitTop(6.0f, nullptr, &Card);
+		Content.HSplitTop(8.0f, nullptr, &Content);
 
-		Card.HSplitTop(22.0f, &Line, &Card);
+		Content.HSplitTop(26.0f, &Line, &Content);
 		Ui()->DoScrollbarOption(&m_SlOpacity, &g_Config.m_TcFreezeOpacity, &Line, "Прозрачность алерта", 20, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
-		Card.HSplitTop(6.0f, nullptr, &Card);
+		Content.HSplitTop(8.0f, nullptr, &Content);
 
-		Card.HSplitTop(22.0f, &Line, &Card);
+		Content.HSplitTop(26.0f, &Line, &Content);
 		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnMarker, "Маркер угрозы", g_Config.m_TcFreezeDrawMarker, &Line))
 			g_Config.m_TcFreezeDrawMarker = !g_Config.m_TcFreezeDrawMarker;
 	}
 
-	// Footer bar
-	Main.HSplitTop(10.0f, nullptr, &Main);
 	CUIRect Footer;
-	Main.HSplitBottom(34.0f, &Main, &Footer);
-	Footer.Draw(ColorRGBA(0.08f, 0.07f, 0.12f, 0.9f), IGraphics::CORNER_ALL, 8.0f);
-	Footer.Margin(6.0f, &Footer);
-	CUIRect CloseBtn, Info;
-	Footer.VSplitRight(120.0f, &Info, &CloseBtn);
-	Info.VMargin(8.0f, &Info);
-	Ui()->DoLabel(&Info, "Мышь: UI режим  ·  модули независимы", 10.0f, TEXTALIGN_ML);
+	Content.HSplitBottom(32.0f, &Content, &Footer);
+	CUIRect CloseBtn;
+	Footer.VSplitRight(110.0f, &Footer, &CloseBtn);
 	if(GameClient()->m_Menus.DoButton_Menu(&m_BtnClose, "Закрыть", 0, &CloseBtn))
 		SetMenuOpen(false);
 }
@@ -645,24 +624,21 @@ void CFreezeAssist::OnRender()
 
 	if(m_MenuOpen)
 	{
-		// Refresh bounds in case of resize
 		const CUIRect Screen = *Ui()->Screen();
 		m_MenuCursorMax = vec2(Screen.w, Screen.h);
 		m_MenuCursor.x = std::clamp(m_MenuCursor.x, 0.0f, m_MenuCursorMax.x);
 		m_MenuCursor.y = std::clamp(m_MenuCursor.y, 0.0f, m_MenuCursorMax.y);
 
-		// Keep UI mouse in sync every frame (some code resets it)
+		// Map UI space first, then pin mouse — buttons use this for hover/click
+		Ui()->MapScreen();
 		{
 			const vec2 Cur = Ui()->MousePos();
-			if(std::fabs(Cur.x - m_MenuCursor.x) > 0.5f || std::fabs(Cur.y - m_MenuCursor.y) > 0.5f)
-				Ui()->OnCursorMove(m_MenuCursor.x - Cur.x, m_MenuCursor.y - Cur.y);
+			Ui()->OnCursorMove(m_MenuCursor.x - Cur.x, m_MenuCursor.y - Cur.y);
 		}
 
-		Ui()->MapScreen();
 		Ui()->StartCheck();
 		RenderMenu(Screen);
 		Ui()->RenderPopupMenus();
-		// Draw at our tracked position (not a stale Ui mouse)
 		RenderTools()->RenderCursor(m_MenuCursor, 24.0f);
 		Ui()->FinishCheck();
 		return;

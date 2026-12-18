@@ -23,6 +23,7 @@ public:
 private:
 	bool m_MenuOpen = false;
 	bool m_MouseUnlocked = false;
+	int m_MenuTab = 0; // 0 Avoid Freeze, 1 Hook Assist
 	std::optional<vec2> m_LastUiMousePos;
 	// Own menu cursor (UI coords) — updated from mouse deltas so it always moves
 	vec2 m_MenuCursor = vec2(0.f, 0.f);
@@ -42,6 +43,8 @@ private:
 	bool m_ForceHookRelease = false;
 	float m_HookReleasedUntil = 0.f;
 
+	CButtonContainer m_BtnTabAvoid;
+	CButtonContainer m_BtnTabHook;
 	CButtonContainer m_BtnAvoid;
 	CButtonContainer m_BtnHook;
 	CButtonContainer m_BtnAlert;
