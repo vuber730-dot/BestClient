@@ -389,7 +389,7 @@ void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool Alr
 	}
 }
 
-void CFreezeAssist::OnUpdate()
+void CFreezeAssist::ApplyAssists()
 {
 	if(m_MenuOpen)
 		return;
@@ -414,6 +414,11 @@ void CFreezeAssist::OnUpdate()
 		Input.m_Direction = (m_AvoidDir == 2) ? 0 : m_AvoidDir;
 	if(m_ForceHookRelease)
 		Input.m_Hook = 0;
+}
+
+void CFreezeAssist::OnUpdate()
+{
+	ApplyAssists();
 }
 
 void CFreezeAssist::RenderAlert(const CUIRect &Screen, float Alpha) const
