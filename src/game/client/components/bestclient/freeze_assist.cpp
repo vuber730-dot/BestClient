@@ -389,6 +389,11 @@ void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool Alr
 	}
 }
 
+void CFreezeAssist::ApplyAvoid(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
+{
+	ModuleAvoidFreeze(Pos, Vel, AlreadyFrozen);
+}
+
 void CFreezeAssist::ApplyAssists()
 {
 	if(m_MenuOpen)
@@ -405,7 +410,7 @@ void CFreezeAssist::ApplyAssists()
 	const bool Frozen = Core.m_IsInFreeze || Core.m_DeepFrozen || Core.m_LiveFrozen;
 	const bool HookHeld = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy].m_Hook != 0;
 
-	ModuleAvoidFreeze(Core.m_Pos, Core.m_Vel, Frozen);
+	ApplyAvoid(Core.m_Pos, Core.m_Vel, Frozen);
 	ModuleHookAssist(Core.m_Pos, Core.m_Vel, HookHeld, Frozen);
 
 	// Re-assert forced inputs every frame after Controls built them

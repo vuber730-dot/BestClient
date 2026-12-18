@@ -64,6 +64,7 @@ private:
 	SThreat EvaluateThreat(vec2 Pos, vec2 Vel, float Radius, float LookaheadTicks) const;
 	void ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen);
 	void ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool AlreadyFrozen);
+	void ApplyAvoid(vec2 Pos, vec2 Vel, bool AlreadyFrozen);
 	void ApplyAssists();
 	void SetMenuOpen(bool Open);
 	void RenderMenu(const CUIRect &Screen);

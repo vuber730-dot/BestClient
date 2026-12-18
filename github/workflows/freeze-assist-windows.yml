@@ -171,6 +171,7 @@ jobs:
           Assert-Pattern $cpp "RenderThreatMarker" "threat marker"
           Assert-Pattern $cpp "ModuleAvoidFreeze" "avoid module"
           Assert-Pattern $cpp "ApplyAssists" "apply assists"
+          Assert-Pattern $cpp "ApplyAvoid" "apply avoid"
           Assert-Pattern $cpp "m_ForceHookRelease" "force hook release"
           Assert-Pattern $hdr "TryGetForcedDirection" "forced direction"
           Assert-Pattern $cfg "TcAvoidFreeze" "TcAvoidFreeze"
