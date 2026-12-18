@@ -12,48 +12,80 @@
 #include <algorithm>
 #include <cmath>
 
-namespace
+bool CFreezeAssist::IsFreezeTile(int Tile) const
 {
-	bool IsFreezeTile(int Tile)
-	{
-		return Tile == TILE_FREEZE || Tile == TILE_DFREEZE || Tile == TILE_LFREEZE;
-	}
-
-	float Clampf(float V, float A, float B)
-	{
-		return std::max(A, std::min(B, V));
-	}
+	return Tile == TILE_FREEZE || Tile == TILE_DFREEZE || Tile == TILE_LFREEZE;
 }
 
 void CFreezeAssist::OnReset()
 {
-	m_MenuOpen = false;
+	SetMenuOpen(false);
 	m_AvoidDir = 0;
-	m_AvoidUntil = 0.0f;
-	m_HookDangerSince = -1.0f;
-	m_HookReleased = false;
+	m_AvoidHoldUntil = 0.f;
+	m_AvoidCooldownUntil = 0.f;
+	m_AvoidActive = false;
+	m_HookThreatSince = -1.f;
+	m_HookActive = false;
+	m_HookJustReleased = false;
 }
 
 void CFreezeAssist::OnRelease()
 {
-	m_MenuOpen = false;
+	SetMenuOpen(false);
 	m_AvoidDir = 0;
-	m_HookDangerSince = -1.0f;
+	m_AvoidActive = false;
+	m_HookThreatSince = -1.f;
+	m_HookActive = false;
 }
 
-bool CFreezeAssist::CanOpenMenu() const
+void CFreezeAssist::SetMenuOpen(bool Open)
 {
-	// Game, lobby/offline, connecting, demo — everywhere except quitting
-	const int State = Client()->State();
-	if(State == IClient::STATE_QUITTING || State == IClient::STATE_RESTARTING)
+	if(m_MenuOpen == Open)
+		return;
+
+	m_MenuOpen = Open;
+	if(m_MenuOpen)
+	{
+		// Unlock mouse for UI: absolute mode + feed UI cursor path
+		m_MouseUnlocked = true;
+		m_LastUiMousePos = Ui()->MousePos();
+		Input()->MouseModeAbsolute();
+		// Center UI cursor in panel area
+		const CUIRect *pScreen = Ui()->Screen();
+		const vec2 WindowSize = vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight());
+		const vec2 TargetUi = vec2(pScreen->w * 0.5f, pScreen->h * 0.5f);
+		const vec2 TargetWin = TargetUi / vec2(pScreen->w, pScreen->h) * WindowSize;
+		const vec2 Cur = Ui()->UpdatedMousePos();
+		Ui()->OnCursorMove(TargetWin.x - Cur.x, TargetWin.y - Cur.y);
+	}
+	else if(m_MouseUnlocked)
+	{
+		Ui()->ClosePopupMenus();
+		Ui()->ClearHotkeys();
+		m_MouseUnlocked = false;
+		// Restore relative mouse for aiming (unless another UI needs absolute)
+		if(!GameClient()->m_Menus.IsActive() && !GameClient()->m_GameConsole.IsActive())
+			Input()->MouseModeRelative();
+		if(m_LastUiMousePos.has_value())
+		{
+			const CUIRect *pScreen = Ui()->Screen();
+			const vec2 WindowSize = vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight());
+			const vec2 TargetWin = m_LastUiMousePos.value() / vec2(pScreen->w, pScreen->h) * WindowSize;
+			const vec2 Cur = Ui()->UpdatedMousePos();
+			Ui()->OnCursorMove(TargetWin.x - Cur.x, TargetWin.y - Cur.y);
+		}
+		m_LastUiMousePos.reset();
+	}
+}
+
+bool CFreezeAssist::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
+{
+	// Critical: consume mouse deltas while menu is open so Controls does not aim
+	if(!m_MenuOpen || !m_MouseUnlocked)
 		return false;
-	if(GameClient()->m_Chat.IsActive() || GameClient()->m_GameConsole.IsActive())
-		return false;
-	// Allow even if main menus active? Prefer not when full menu open
-	if(GameClient()->m_Menus.IsActive() && State != IClient::STATE_ONLINE)
-		return true; // lobby/settings: still allow our overlay if not conflicting heavily
-	if(GameClient()->m_Menus.IsActive() && State == IClient::STATE_ONLINE)
-		return false;
+
+	Ui()->ConvertMouseMove(&x, &y, CursorType);
+	Ui()->OnCursorMove(x, y);
 	return true;
 }
 
@@ -61,146 +93,210 @@ bool CFreezeAssist::OnInput(const IInput::CEvent &Event)
 {
 	if((Event.m_Flags & IInput::FLAG_PRESS) && !(Event.m_Flags & IInput::FLAG_REPEAT) && Event.m_Key == KEY_DELETE)
 	{
-		if(CanOpenMenu() || m_MenuOpen)
-		{
-			m_MenuOpen = !m_MenuOpen;
-			return true;
-		}
+		const int State = Client()->State();
+		if(State == IClient::STATE_QUITTING || State == IClient::STATE_RESTARTING)
+			return false;
+		if(GameClient()->m_Chat.IsActive() || GameClient()->m_GameConsole.IsActive())
+			return false;
+		if(State == IClient::STATE_ONLINE && GameClient()->m_Menus.IsActive())
+			return false;
+
+		SetMenuOpen(!m_MenuOpen);
+		return true;
 	}
 
 	if(!m_MenuOpen)
 		return false;
 
+	// All keys/mouse buttons go to UI while menu is open (blocks game binds)
 	Ui()->OnInput(Event);
 	if((Event.m_Flags & IInput::FLAG_PRESS) && Event.m_Key == KEY_ESCAPE)
 	{
-		m_MenuOpen = false;
+		SetMenuOpen(false);
 		return true;
 	}
 	return true;
 }
 
-CFreezeAssist::SIceHit CFreezeAssist::ScanIce(vec2 Pos, float Radius) const
+CFreezeAssist::SThreat CFreezeAssist::EvaluateThreat(vec2 Pos, vec2 Vel, float Radius, float LookaheadTicks) const
 {
-	SIceHit Result;
-	if(!Collision())
-		return Result;
+	SThreat Out;
+	if(!Collision() || Radius <= 1.f)
+		return Out;
 
+	const vec2 PredPos = Pos + Vel * (LookaheadTicks / 50.0f);
 	const int CenterX = (int)std::floor(Pos.x / 32.0f);
 	const int CenterY = (int)std::floor(Pos.y / 32.0f);
-	const int TileRadius = (int)std::ceil(Radius / 32.0f) + 1;
+	const int TileRadius = (int)std::ceil(Radius / 32.0f) + 2;
 
-	for(int y = -TileRadius; y <= TileRadius; y++)
+	float BestScore = 1e12f;
+	vec2 BestIce = Pos;
+	float BestDist = 1e9f;
+
+	for(int ty = -TileRadius; ty <= TileRadius; ty++)
 	{
-		for(int x = -TileRadius; x <= TileRadius; x++)
+		for(int tx = -TileRadius; tx <= TileRadius; tx++)
 		{
-			const vec2 TileCenter((CenterX + x) * 32.0f + 16.0f, (CenterY + y) * 32.0f + 16.0f);
+			const vec2 TileCenter((CenterX + tx) * 32.0f + 16.0f, (CenterY + ty) * 32.0f + 16.0f);
 			const int Index = Collision()->GetMapIndex(TileCenter);
 			if(Index < 0 || !Collision()->TileExists(Index))
 				continue;
 			if(!IsFreezeTile(Collision()->GetTileIndex(Index)) && !IsFreezeTile(Collision()->GetFrontTileIndex(Index)))
 				continue;
 
-			const vec2 Closest(
+			const vec2 ClosestNow(
 				std::clamp(Pos.x, TileCenter.x - 16.0f, TileCenter.x + 16.0f),
 				std::clamp(Pos.y, TileCenter.y - 16.0f, TileCenter.y + 16.0f));
-			const float Dist = distance(Pos, Closest);
-			if(Dist <= Radius && Dist < Result.m_Dist)
+			const vec2 ClosestPred(
+				std::clamp(PredPos.x, TileCenter.x - 16.0f, TileCenter.x + 16.0f),
+				std::clamp(PredPos.y, TileCenter.y - 16.0f, TileCenter.y + 16.0f));
+
+			const float DistNow = distance(Pos, ClosestNow);
+			const float DistPred = distance(PredPos, ClosestPred);
+			if(DistNow > Radius && DistPred > Radius)
+				continue;
+
+			const float Approach = DistNow - DistPred;
+			const float Score = DistPred - Approach * 8.0f;
+			if(Score < BestScore)
 			{
-				Result.m_Hit = true;
-				Result.m_Dist = Dist;
-				Result.m_Pos = Closest;
+				BestScore = Score;
+				BestIce = ClosestNow;
+				BestDist = DistNow;
 			}
 		}
 	}
-	return Result;
-}
 
-void CFreezeAssist::ApplyAvoid(vec2 Pos, vec2 Vel, SIceHit Ice)
-{
-	const float Now = Client()->LocalTime();
-	auto &Input = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+	if(BestDist > Radius * 1.05f && BestScore > Radius)
+		return Out;
 
-	// Continue holding previous correction briefly (smooth, no flicker)
-	if(m_AvoidDir != 0 && Now < m_AvoidUntil)
+	Out.m_Valid = true;
+	Out.m_IcePos = BestIce;
+	Out.m_Dist = BestDist;
+	const vec2 Delta = BestIce - Pos;
+	const float Len = length(Delta);
+	if(Len > 0.001f)
 	{
-		Input.m_Direction = m_AvoidDir;
-		return;
+		const vec2 Dir = Delta / Len;
+		Out.m_Approach = Vel.x * Dir.x + Vel.y * Dir.y;
 	}
-
-	if(!g_Config.m_TcAvoidFreeze || !Ice.m_Hit)
-	{
-		m_AvoidDir = 0;
-		return;
-	}
-
-	const float Radius = (float)g_Config.m_TcAvoidRadius;
-	const float Strength = Clampf(g_Config.m_TcAvoidStrength / 100.0f, 0.1f, 1.0f);
-	// Start steering when within strength% of radius (higher strength = earlier)
-	const float TriggerDist = Radius * (1.0f - Strength * 0.85f);
-	if(Ice.m_Dist > std::max(12.0f, TriggerDist + Radius * 0.15f))
-	{
-		m_AvoidDir = 0;
-		return;
-	}
-
-	const float Dx = Ice.m_Pos.x - Pos.x;
-	// Moving toward ice horizontally?
-	const float Toward = Vel.x * Dx;
-	const int WantDir = (Dx > 4.0f) ? -1 : (Dx < -4.0f) ? 1 : 0;
-
-	// Also react if already pressing into the ice
-	const bool PressingInto = (Input.m_Direction > 0 && Dx > 0.0f) || (Input.m_Direction < 0 && Dx < 0.0f);
-	const bool MovingInto = Toward > 20.0f; // px/tick-ish threshold
-
-	if(WantDir != 0 && (MovingInto || PressingInto || Ice.m_Dist < Radius * 0.45f))
-	{
-		m_AvoidDir = WantDir;
-		m_AvoidUntil = Now + g_Config.m_TcAvoidHoldMs / 1000.0f;
-		Input.m_Direction = m_AvoidDir;
-	}
-	else if(m_AvoidDir != 0 && Now >= m_AvoidUntil)
-	{
-		m_AvoidDir = 0;
-	}
-}
-
-void CFreezeAssist::ApplyHook(bool HookHeld, SIceHit Ice)
-{
-	const float Now = Client()->LocalTime();
-	auto &Input = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
-
-	if(!g_Config.m_TcHookAssist)
-	{
-		m_HookDangerSince = -1.0f;
-		m_HookReleased = false;
-		return;
-	}
-
-	const bool Danger = HookHeld && Ice.m_Hit;
-	if(Danger)
-	{
-		if(m_HookDangerSince < 0.0f)
-			m_HookDangerSince = Now;
-
-		const float HeldMs = (Now - m_HookDangerSince) * 1000.0f;
-		// Closer ice → release sooner
-		const float Radius = (float)std::max(1, g_Config.m_TcHookRadius);
-		const float CloseFactor = Clampf(1.0f - Ice.m_Dist / Radius, 0.0f, 1.0f);
-		const float EffectiveHold = g_Config.m_TcHookHoldMs * (1.0f - CloseFactor * 0.6f);
-
-		if(HeldMs >= EffectiveHold)
-		{
-			Input.m_Hook = 0;
-			m_HookReleased = true;
-			m_HookDangerSince = -1.0f;
-		}
-	}
+	const float Dx = BestIce.x - Pos.x;
+	if(Dx > 6.0f)
+		Out.m_EscapeDir = -1;
+	else if(Dx < -6.0f)
+		Out.m_EscapeDir = 1;
 	else
+		Out.m_EscapeDir = (Vel.x >= 0.0f) ? -1 : 1;
+	return Out;
+}
+
+void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
+{
+	const float Now = Client()->LocalTime();
+	auto &Input = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+	m_AvoidActive = false;
+
+	if(!g_Config.m_TcAvoidFreeze || AlreadyFrozen)
 	{
-		m_HookDangerSince = -1.0f;
-		if(!HookHeld)
-			m_HookReleased = false;
+		m_AvoidDir = 0;
+		return;
+	}
+
+	if(m_AvoidDir != 0 && Now < m_AvoidHoldUntil)
+	{
+		Input.m_Direction = m_AvoidDir;
+		m_AvoidActive = true;
+		return;
+	}
+
+	if(Now < m_AvoidCooldownUntil)
+	{
+		m_AvoidDir = 0;
+		return;
+	}
+
+	const SThreat Threat = EvaluateThreat(Pos, Vel, (float)g_Config.m_TcAvoidRadius, (float)g_Config.m_TcAvoidLookahead);
+	if(!Threat.m_Valid)
+	{
+		m_AvoidDir = 0;
+		return;
+	}
+
+	const float SpeedX = std::fabs(Vel.x);
+	const float MinSpeed = (float)g_Config.m_TcAvoidMinSpeed / 50.0f;
+	const bool ClosingIn = Threat.m_Approach > 40.0f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.35f;
+	const bool FastEnough = SpeedX >= MinSpeed || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.4f;
+	const bool PressingInto =
+		(Input.m_Direction > 0 && Threat.m_EscapeDir < 0) ||
+		(Input.m_Direction < 0 && Threat.m_EscapeDir > 0);
+
+	if(!ClosingIn && !PressingInto)
+	{
+		m_AvoidDir = 0;
+		return;
+	}
+	if(!FastEnough && !PressingInto && Threat.m_Dist > g_Config.m_TcAvoidRadius * 0.5f)
+	{
+		m_AvoidDir = 0;
+		return;
+	}
+
+	m_AvoidDir = Threat.m_EscapeDir;
+	m_AvoidHoldUntil = Now + g_Config.m_TcAvoidHoldMs / 1000.0f;
+	m_AvoidCooldownUntil = m_AvoidHoldUntil + g_Config.m_TcAvoidCooldownMs / 1000.0f;
+	Input.m_Direction = m_AvoidDir;
+	m_AvoidActive = true;
+}
+
+void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool AlreadyFrozen)
+{
+	const float Now = Client()->LocalTime();
+	auto &Input = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+	m_HookActive = false;
+
+	if(!g_Config.m_TcHookAssist || AlreadyFrozen)
+	{
+		m_HookThreatSince = -1.f;
+		return;
+	}
+
+	if(!HookHeld)
+	{
+		m_HookThreatSince = -1.f;
+		m_HookJustReleased = false;
+		return;
+	}
+
+	const SThreat Threat = EvaluateThreat(Pos, Vel, (float)g_Config.m_TcHookRadius, (float)std::max(2, g_Config.m_TcAvoidLookahead));
+	if(!Threat.m_Valid)
+	{
+		m_HookThreatSince = -1.f;
+		return;
+	}
+
+	const float PullSens = g_Config.m_TcHookPullFactor / 100.0f;
+	const bool PullToward = Threat.m_Approach > (30.0f * (1.1f - PullSens));
+	const bool VeryClose = Threat.m_Dist < g_Config.m_TcHookRadius * (0.55f - PullSens * 0.2f);
+	if(!PullToward && !VeryClose)
+	{
+		m_HookThreatSince = -1.f;
+		return;
+	}
+
+	m_HookActive = true;
+	if(m_HookThreatSince < 0.f)
+		m_HookThreatSince = Now;
+
+	const float HeldMs = (Now - m_HookThreatSince) * 1000.0f;
+	const float Close = std::clamp(1.f - Threat.m_Dist / (float)std::max(1, g_Config.m_TcHookRadius), 0.f, 1.f);
+	const float Effective = g_Config.m_TcHookHoldMs * (1.f - Close * 0.55f * PullSens);
+
+	if(HeldMs >= Effective)
+	{
+		Input.m_Hook = 0;
+		m_HookJustReleased = true;
+		m_HookThreatSince = -1.f;
+		m_HookActive = true;
 	}
 }
 
@@ -215,108 +311,183 @@ void CFreezeAssist::OnUpdate()
 	if(LocalId < 0 || LocalId >= MAX_CLIENTS)
 		return;
 
-	const vec2 Pos = GameClient()->m_aClients[LocalId].m_RegularPredicted.m_Pos;
-	const vec2 Vel = GameClient()->m_aClients[LocalId].m_RegularPredicted.m_Vel;
+	const auto &Core = GameClient()->m_aClients[LocalId].m_RegularPredicted;
+	const bool Frozen = Core.m_IsInFreeze || Core.m_DeepFrozen || Core.m_LiveFrozen;
 	const bool HookHeld = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy].m_Hook != 0;
 
-	const SIceHit AvoidIce = ScanIce(Pos, (float)g_Config.m_TcAvoidRadius);
-	const SIceHit HookIce = ScanIce(Pos, (float)g_Config.m_TcHookRadius);
-
-	ApplyAvoid(Pos, Vel, AvoidIce);
-	ApplyHook(HookHeld, HookIce);
+	ModuleAvoidFreeze(Core.m_Pos, Core.m_Vel, Frozen);
+	ModuleHookAssist(Core.m_Pos, Core.m_Vel, HookHeld, Frozen);
 }
 
-void CFreezeAssist::RenderAlert(const CUIRect &Screen, bool AvoidActive, bool HookActive, float Alpha) const
+void CFreezeAssist::RenderAlert(const CUIRect &Screen, float Alpha) const
 {
-	const float W = 340.0f;
+	const float W = 360.0f;
 	const float H = 34.0f;
-	CUIRect Box = {(Screen.w - W) * 0.5f, 18.0f, W, H};
-	Box.Draw(ColorRGBA(0.06f, 0.08f, 0.11f, Alpha * 0.92f), IGraphics::CORNER_ALL, 6.0f);
-
+	CUIRect Box = {(Screen.w - W) * 0.5f, 16.0f, W, H};
+	Box.Draw(ColorRGBA(0.05f, 0.07f, 0.10f, Alpha * 0.93f), IGraphics::CORNER_ALL, 6.0f);
 	CUIRect Stripe = Box;
 	Stripe.h = 3.0f;
-	Stripe.Draw(HookActive ? ColorRGBA(1.0f, 0.45f, 0.25f, Alpha) : ColorRGBA(0.35f, 0.75f, 1.0f, Alpha), IGraphics::CORNER_T, 6.0f);
-
+	const bool Danger = m_HookActive || m_HookJustReleased;
+	Stripe.Draw(Danger ? ColorRGBA(1.f, 0.42f, 0.22f, Alpha) : ColorRGBA(0.32f, 0.72f, 1.f, Alpha), IGraphics::CORNER_T, 6.0f);
 	Box.Margin(8.0f, &Box);
-	const char *pText = HookActive ? "Teeclient · Hook Assist released hook" : "Teeclient · Avoid Freeze steering";
-	if(AvoidActive && HookActive)
-		pText = "Teeclient · Avoid + Hook Assist active";
+	const char *pText = "Teeclient";
+	if(m_AvoidActive && Danger)
+		pText = "Teeclient · Avoid Freeze + Hook Assist";
+	else if(Danger)
+		pText = "Teeclient · Hook Assist";
+	else if(m_AvoidActive)
+		pText = "Teeclient · Avoid Freeze";
 	Ui()->DoLabel(&Box, pText, 11.0f, TEXTALIGN_MC);
 }
 
 void CFreezeAssist::RenderMenu(const CUIRect &Screen)
 {
-	const float W = 360.0f;
-	const float H = 360.0f;
-	CUIRect Panel = {(Screen.w - W) * 0.5f, std::max(24.0f, (Screen.h - H) * 0.5f), W, H};
-	Panel.Draw(ColorRGBA(0.05f, 0.06f, 0.09f, 0.97f), IGraphics::CORNER_ALL, 10.0f);
-	Panel.Margin(14.0f, &Panel);
+	// Modern dark + violet panel (inspired by premium client UIs)
+	const float W = 720.0f;
+	const float H = 440.0f;
+	CUIRect Root = {(Screen.w - W) * 0.5f, std::max(10.0f, (Screen.h - H) * 0.5f), W, H};
+
+	// Outer frame
+	Root.Draw(ColorRGBA(0.06f, 0.05f, 0.10f, 0.98f), IGraphics::CORNER_ALL, 12.0f);
+	// Accent border strip on left
+	CUIRect Accent = Root;
+	Accent.w = 3.0f;
+	Accent.Draw(ColorRGBA(0.55f, 0.30f, 0.95f, 0.95f), IGraphics::CORNER_L, 12.0f);
+
+	CUIRect Body = Root;
+	Body.Margin(12.0f, &Body);
+
+	// Sidebar
+	CUIRect Sidebar, Main;
+	Body.VSplitLeft(150.0f, &Sidebar, &Main);
+	Main.VMargin(10.0f, &Main);
+
+	Sidebar.Draw(ColorRGBA(0.08f, 0.07f, 0.12f, 0.95f), IGraphics::CORNER_ALL, 8.0f);
+	Sidebar.Margin(10.0f, &Sidebar);
 
 	CUIRect Row;
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	Ui()->DoLabel(&Row, "Teeclient — Freeze Assist", 16.0f, TEXTALIGN_ML);
-	Panel.HSplitTop(4.0f, nullptr, &Panel);
-	Panel.HSplitTop(14.0f, &Row, &Panel);
-	Ui()->DoLabel(&Row, "Delete — open/close   Esc — close", 9.0f, TEXTALIGN_ML);
-	Panel.HSplitTop(12.0f, nullptr, &Panel);
+	Sidebar.HSplitTop(28.0f, &Row, &Sidebar);
+	Ui()->DoLabel(&Row, "Teeclient", 16.0f, TEXTALIGN_ML);
+	Sidebar.HSplitTop(4.0f, nullptr, &Sidebar);
+	Sidebar.HSplitTop(14.0f, &Row, &Sidebar);
+	Ui()->DoLabel(&Row, "Freeze Assist", 10.0f, TEXTALIGN_ML);
+	Sidebar.HSplitTop(16.0f, nullptr, &Sidebar);
 
-	// ── Section: Avoid Freeze ──
-	Panel.HSplitTop(18.0f, &Row, &Panel);
-	Row.Draw(ColorRGBA(0.12f, 0.16f, 0.22f, 0.9f), IGraphics::CORNER_ALL, 4.0f);
+	// Sidebar hint buttons (visual sections)
+	Sidebar.HSplitTop(26.0f, &Row, &Sidebar);
+	Row.Draw(ColorRGBA(0.35f, 0.18f, 0.65f, 0.55f), IGraphics::CORNER_ALL, 6.0f);
 	Row.VMargin(8.0f, &Row);
-	Ui()->DoLabel(&Row, "Avoid Freeze", 12.0f, TEXTALIGN_ML);
-	Panel.HSplitTop(8.0f, nullptr, &Panel);
-
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnAvoid, "Enable Avoid Freeze", g_Config.m_TcAvoidFreeze, &Row))
-		g_Config.m_TcAvoidFreeze = !g_Config.m_TcAvoidFreeze;
-	Panel.HSplitTop(4.0f, nullptr, &Panel);
-
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	Ui()->DoScrollbarOption(&m_SlAvoidRadius, &g_Config.m_TcAvoidRadius, &Row, "Scan radius", 24, 200, &CUi::ms_LinearScrollbarScale, 0u, "px");
-	Panel.HSplitTop(4.0f, nullptr, &Panel);
-
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	Ui()->DoScrollbarOption(&m_SlAvoidStrength, &g_Config.m_TcAvoidStrength, &Row, "React early", 10, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
-	Panel.HSplitTop(4.0f, nullptr, &Panel);
-
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	Ui()->DoScrollbarOption(&m_SlAvoidHold, &g_Config.m_TcAvoidHoldMs, &Row, "Hold direction", 40, 500, &CUi::ms_LinearScrollbarScale, 0u, "ms");
-	Panel.HSplitTop(12.0f, nullptr, &Panel);
-
-	// ── Section: Hook Assist ──
-	Panel.HSplitTop(18.0f, &Row, &Panel);
-	Row.Draw(ColorRGBA(0.12f, 0.16f, 0.22f, 0.9f), IGraphics::CORNER_ALL, 4.0f);
+	Ui()->DoLabel(&Row, "Главная", 11.0f, TEXTALIGN_ML);
+	Sidebar.HSplitTop(6.0f, nullptr, &Sidebar);
+	Sidebar.HSplitTop(22.0f, &Row, &Sidebar);
 	Row.VMargin(8.0f, &Row);
-	Ui()->DoLabel(&Row, "Hook Assist", 12.0f, TEXTALIGN_ML);
-	Panel.HSplitTop(8.0f, nullptr, &Panel);
+	Ui()->DoLabel(&Row, "Авойд Фриз", 11.0f, TEXTALIGN_ML);
+	Sidebar.HSplitTop(4.0f, nullptr, &Sidebar);
+	Sidebar.HSplitTop(22.0f, &Row, &Sidebar);
+	Row.VMargin(8.0f, &Row);
+	Ui()->DoLabel(&Row, "Хук Асист", 11.0f, TEXTALIGN_ML);
 
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnHook, "Enable Hook Assist", g_Config.m_TcHookAssist, &Row))
-		g_Config.m_TcHookAssist = !g_Config.m_TcHookAssist;
-	Panel.HSplitTop(4.0f, nullptr, &Panel);
+	Sidebar.HSplitBottom(40.0f, &Sidebar, &Row);
+	Row.HSplitTop(14.0f, &Row, nullptr);
+	Ui()->DoLabel(&Row, "Delete / Esc", 9.0f, TEXTALIGN_ML);
 
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	Ui()->DoScrollbarOption(&m_SlHookRadius, &g_Config.m_TcHookRadius, &Row, "Scan radius", 24, 220, &CUi::ms_LinearScrollbarScale, 0u, "px");
-	Panel.HSplitTop(4.0f, nullptr, &Panel);
+	// Header
+	Main.HSplitTop(22.0f, &Row, &Main);
+	Ui()->DoLabel(&Row, "ГЛАВНАЯ", 15.0f, TEXTALIGN_ML);
+	Main.HSplitTop(3.0f, nullptr, &Main);
+	Main.HSplitTop(14.0f, &Row, &Main);
+	Ui()->DoLabel(&Row, "Добро пожаловать в Teeclient", 10.0f, TEXTALIGN_ML);
+	Main.HSplitTop(12.0f, nullptr, &Main);
 
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	Ui()->DoScrollbarOption(&m_SlHookHold, &g_Config.m_TcHookHoldMs, &Row, "Hold before release", 50, 1500, &CUi::ms_LinearScrollbarScale, 0u, "ms");
-	Panel.HSplitTop(12.0f, nullptr, &Panel);
+	// Two cards
+	CUIRect LeftCard, RightCard;
+	Main.HSplitTop(250.0f, &Row, &Main);
+	Row.VSplitMid(&LeftCard, &RightCard, 12.0f);
 
-	// ── Common ──
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnAlert, "Show alert banner", g_Config.m_TcFreezeShowAlert, &Row))
-		g_Config.m_TcFreezeShowAlert = !g_Config.m_TcFreezeShowAlert;
-	Panel.HSplitTop(4.0f, nullptr, &Panel);
+	auto DrawCardHeader = [&](CUIRect &Card, const char *pTitle) {
+		Card.Draw(ColorRGBA(0.09f, 0.08f, 0.14f, 0.96f), IGraphics::CORNER_ALL, 10.0f);
+		Card.Margin(12.0f, &Card);
+		CUIRect Head;
+		Card.HSplitTop(22.0f, &Head, &Card);
+		Ui()->DoLabel(&Head, pTitle, 13.0f, TEXTALIGN_ML);
+		Card.HSplitTop(8.0f, nullptr, &Card);
+	};
 
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	Ui()->DoScrollbarOption(&m_SlOpacity, &g_Config.m_TcFreezeOpacity, &Row, "Alert opacity", 20, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
-	Panel.HSplitTop(10.0f, nullptr, &Panel);
+	// —— Avoid card ——
+	{
+		CUIRect Card = LeftCard;
+		DrawCardHeader(Card, "АВОЙД ФРИЗ");
 
-	Panel.HSplitTop(22.0f, &Row, &Panel);
-	if(GameClient()->m_Menus.DoButton_Menu(&m_BtnClose, "Close", 0, &Row))
-		m_MenuOpen = false;
+		CUIRect Line;
+		Card.HSplitTop(22.0f, &Line, &Card);
+		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnAvoid, "Включено", g_Config.m_TcAvoidFreeze, &Line))
+			g_Config.m_TcAvoidFreeze = !g_Config.m_TcAvoidFreeze;
+		Card.HSplitTop(8.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlAvoidRadius, &g_Config.m_TcAvoidRadius, &Line, "Дистанция", 24, 220, &CUi::ms_LinearScrollbarScale, 0u, "px");
+		Card.HSplitTop(6.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlAvoidLookahead, &g_Config.m_TcAvoidLookahead, &Line, "Скорость реакции", 2, 20, &CUi::ms_LinearScrollbarScale, 0u, "");
+		Card.HSplitTop(6.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlAvoidMinSpeed, &g_Config.m_TcAvoidMinSpeed, &Line, "Чувствительность", 0, 400, &CUi::ms_LinearScrollbarScale, 0u, "");
+		Card.HSplitTop(6.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlAvoidHold, &g_Config.m_TcAvoidHoldMs, &Line, "Плавность", 40, 600, &CUi::ms_LinearScrollbarScale, 0u, "ms");
+		Card.HSplitTop(6.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlAvoidCooldown, &g_Config.m_TcAvoidCooldownMs, &Line, "Пауза после", 0, 400, &CUi::ms_LinearScrollbarScale, 0u, "ms");
+	}
+
+	// —— Hook card ——
+	{
+		CUIRect Card = RightCard;
+		DrawCardHeader(Card, "ХУК АСИСТ");
+
+		CUIRect Line;
+		Card.HSplitTop(22.0f, &Line, &Card);
+		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnHook, "Включено", g_Config.m_TcHookAssist, &Line))
+			g_Config.m_TcHookAssist = !g_Config.m_TcHookAssist;
+		Card.HSplitTop(8.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlHookRadius, &g_Config.m_TcHookRadius, &Line, "Дистанция", 24, 240, &CUi::ms_LinearScrollbarScale, 0u, "px");
+		Card.HSplitTop(6.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlHookPull, &g_Config.m_TcHookPullFactor, &Line, "Порог натяжения", 10, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
+		Card.HSplitTop(6.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlHookHold, &g_Config.m_TcHookHoldMs, &Line, "Задержка отпускания", 50, 1500, &CUi::ms_LinearScrollbarScale, 0u, "ms");
+		Card.HSplitTop(10.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		if(GameClient()->m_Menus.DoButton_CheckBox(&m_BtnAlert, "Показывать алерт", g_Config.m_TcFreezeShowAlert, &Line))
+			g_Config.m_TcFreezeShowAlert = !g_Config.m_TcFreezeShowAlert;
+		Card.HSplitTop(6.0f, nullptr, &Card);
+
+		Card.HSplitTop(22.0f, &Line, &Card);
+		Ui()->DoScrollbarOption(&m_SlOpacity, &g_Config.m_TcFreezeOpacity, &Line, "Прозрачность алерта", 20, 100, &CUi::ms_LinearScrollbarScale, 0u, "%");
+	}
+
+	// Footer bar
+	Main.HSplitTop(10.0f, nullptr, &Main);
+	CUIRect Footer;
+	Main.HSplitBottom(34.0f, &Main, &Footer);
+	Footer.Draw(ColorRGBA(0.08f, 0.07f, 0.12f, 0.9f), IGraphics::CORNER_ALL, 8.0f);
+	Footer.Margin(6.0f, &Footer);
+	CUIRect CloseBtn, Info;
+	Footer.VSplitRight(120.0f, &Info, &CloseBtn);
+	Info.VMargin(8.0f, &Info);
+	Ui()->DoLabel(&Info, "Мышь: UI режим  ·  модули независимы", 10.0f, TEXTALIGN_ML);
+	if(GameClient()->m_Menus.DoButton_Menu(&m_BtnClose, "Закрыть", 0, &CloseBtn))
+		SetMenuOpen(false);
 }
 
 void CFreezeAssist::OnRender()
@@ -325,7 +496,12 @@ void CFreezeAssist::OnRender()
 	if(State == IClient::STATE_QUITTING || State == IClient::STATE_RESTARTING)
 		return;
 
-	// Menu available in lobby and in-game
+	// Keep absolute mouse while menu open (engine may reset relative each frame)
+	if(m_MenuOpen && m_MouseUnlocked)
+	{
+		Input()->MouseModeAbsolute();
+	}
+
 	if(m_MenuOpen)
 	{
 		Ui()->StartCheck();
@@ -340,26 +516,15 @@ void CFreezeAssist::OnRender()
 		return;
 	}
 
-	// Alerts only online
 	if(State != IClient::STATE_ONLINE && State != IClient::STATE_DEMOPLAYBACK)
 		return;
 	if(!g_Config.m_TcFreezeShowAlert)
 		return;
-
-	const int LocalId = GameClient()->m_Snap.m_LocalClientId;
-	if(LocalId < 0 || LocalId >= MAX_CLIENTS)
+	if(!m_AvoidActive && !m_HookActive && !m_HookJustReleased)
 		return;
 
-	const vec2 Pos = GameClient()->m_aClients[LocalId].m_RegularPredicted.m_Pos;
-	const bool AvoidActive = g_Config.m_TcAvoidFreeze && ScanIce(Pos, (float)g_Config.m_TcAvoidRadius).m_Hit && m_AvoidDir != 0;
-	const bool HookHeld = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy].m_Hook != 0;
-	const bool HookActive = g_Config.m_TcHookAssist && HookHeld && ScanIce(Pos, (float)g_Config.m_TcHookRadius).m_Hit;
-
-	if(!AvoidActive && !HookActive && !m_HookReleased)
-		return;
-
-	const float Alpha = Clampf(g_Config.m_TcFreezeOpacity / 100.0f, 0.2f, 1.0f);
+	const float Alpha = std::max(0.2f, std::min(1.f, g_Config.m_TcFreezeOpacity / 100.f));
 	const CUIRect Screen = *Ui()->Screen();
 	Ui()->MapScreen();
-	RenderAlert(Screen, AvoidActive, HookActive || m_HookReleased, Alpha);
+	RenderAlert(Screen, Alpha);
 }

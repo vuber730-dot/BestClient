@@ -680,14 +680,3 @@ MACRO_CONFIG_INT(BcKeybindMapFormat, bc_keybind_map_format, 2, 0, 2, CFGFLAG_CLI
 
 // Profiler
 MACRO_CONFIG_INT(BcProfiler, bc_profiler, 0, 0, 1, CFGFLAG_CLIENT, "Show the BestClient profiler overlay")
-
-// Teeclient Freeze Assist
-MACRO_CONFIG_INT(TcAvoidFreeze, tc_avoid_freeze, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: steer away from freeze")
-MACRO_CONFIG_INT(TcAvoidRadius, tc_avoid_radius, 56, 24, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: avoid-freeze scan radius (px)")
-MACRO_CONFIG_INT(TcAvoidStrength, tc_avoid_strength, 70, 10, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: how early to start steering (percent of radius)")
-MACRO_CONFIG_INT(TcAvoidHoldMs, tc_avoid_hold_ms, 120, 40, 500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: hold opposite direction at least this many ms")
-MACRO_CONFIG_INT(TcHookAssist, tc_hook_assist, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: auto-release hook near freeze danger")
-MACRO_CONFIG_INT(TcHookRadius, tc_hook_radius, 72, 24, 220, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: hook assist scan radius (px)")
-MACRO_CONFIG_INT(TcHookHoldMs, tc_hook_hold_ms, 200, 50, 1500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: release hook after holding near freeze this many ms")
-MACRO_CONFIG_INT(TcFreezeShowAlert, tc_freeze_show_alert, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: show freeze assist alert")
-MACRO_CONFIG_INT(TcFreezeOpacity, tc_freeze_opacity, 90, 20, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: alert opacity percent")

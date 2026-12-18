@@ -6,43 +6,57 @@
 #include <game/client/component.h>
 #include <game/client/ui.h>
 
+#include <optional>
+
 class CFreezeAssist : public CComponent
 {
+public:
+	struct SThreat
+	{
+		bool m_Valid = false;
+		vec2 m_IcePos = vec2(0.f, 0.f);
+		float m_Dist = 1e9f;
+		float m_Approach = 0.f;
+		int m_EscapeDir = 0;
+	};
+
+private:
 	bool m_MenuOpen = false;
+	bool m_MouseUnlocked = false;
+	std::optional<vec2> m_LastUiMousePos;
 
-	// Avoid state (smooth steering)
-	int m_AvoidDir = 0; // -1 left, +1 right, 0 none
-	float m_AvoidUntil = 0.0f;
+	// Avoid Freeze
+	int m_AvoidDir = 0;
+	float m_AvoidHoldUntil = 0.f;
+	float m_AvoidCooldownUntil = 0.f;
+	bool m_AvoidActive = false;
 
-	// Hook state
-	float m_HookDangerSince = -1.0f;
-	bool m_HookReleased = false;
+	// Hook Assist
+	float m_HookThreatSince = -1.f;
+	bool m_HookActive = false;
+	bool m_HookJustReleased = false;
 
-	// UI
 	CButtonContainer m_BtnAvoid;
 	CButtonContainer m_BtnHook;
 	CButtonContainer m_BtnAlert;
 	CButtonContainer m_BtnClose;
 	CButtonContainer m_SlAvoidRadius;
-	CButtonContainer m_SlAvoidStrength;
+	CButtonContainer m_SlAvoidLookahead;
+	CButtonContainer m_SlAvoidMinSpeed;
 	CButtonContainer m_SlAvoidHold;
+	CButtonContainer m_SlAvoidCooldown;
 	CButtonContainer m_SlHookRadius;
 	CButtonContainer m_SlHookHold;
+	CButtonContainer m_SlHookPull;
 	CButtonContainer m_SlOpacity;
 
-	struct SIceHit
-	{
-		bool m_Hit = false;
-		vec2 m_Pos = vec2(0.f, 0.f);
-		float m_Dist = 1e9f;
-	};
-
-	SIceHit ScanIce(vec2 Pos, float Radius) const;
-	void ApplyAvoid(vec2 Pos, vec2 Vel, SIceHit Ice);
-	void ApplyHook(bool HookHeld, SIceHit Ice);
+	bool IsFreezeTile(int Tile) const;
+	SThreat EvaluateThreat(vec2 Pos, vec2 Vel, float Radius, float LookaheadTicks) const;
+	void ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen);
+	void ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool AlreadyFrozen);
+	void SetMenuOpen(bool Open);
 	void RenderMenu(const CUIRect &Screen);
-	void RenderAlert(const CUIRect &Screen, bool AvoidActive, bool HookActive, float Alpha) const;
-	bool CanOpenMenu() const;
+	void RenderAlert(const CUIRect &Screen, float Alpha) const;
 
 public:
 	int Sizeof() const override { return sizeof(*this); }
@@ -51,6 +65,7 @@ public:
 	void OnUpdate() override;
 	void OnRender() override;
 	bool OnInput(const IInput::CEvent &Event) override;
+	bool OnCursorMove(float x, float y, IInput::ECursorType CursorType) override;
 };
 
 #endif
