@@ -23,12 +23,46 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
+      - name: Apply tee_patch overlay (if present)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "Repo root contents:"
+          Get-ChildItem -Force | Select-Object Name, Mode | Format-Table -AutoSize
+
+          # Support both layouts:
+          # 1) patch files already at repo root (src/, CMakeLists.txt, ...)
+          # 2) patch shipped as tee_patch/ subfolder from the zip
+          $overlay = $null
+          if (Test-Path "tee_patch/src/game/client/components/bestclient/freeze_assist.cpp") {
+            $overlay = "tee_patch"
+          } elseif (Test-Path "patch/src/game/client/components/bestclient/freeze_assist.cpp") {
+            $overlay = "patch"
+          }
+
+          if ($overlay) {
+            Write-Host "Found overlay folder: $overlay — copying onto repo root"
+            Copy-Item -Path "$overlay/*" -Destination "." -Recurse -Force
+          } else {
+            Write-Host "No tee_patch/ overlay folder — expecting sources at repo root"
+          }
+
+          $candidates = @(
+            "src/game/client/components/bestclient/freeze_assist.cpp",
+            "tee_patch/src/game/client/components/bestclient/freeze_assist.cpp"
+          )
+          foreach ($c in $candidates) {
+            if (Test-Path $c) { Write-Host "FOUND $c" } else { Write-Host "missing $c" }
+          }
+
       - name: Ensure ddnet-libs present
         shell: pwsh
         run: |
           if (-not (Test-Path "ddnet-libs/sdl")) {
             if (Test-Path "ddnet-libs") { Remove-Item -Recurse -Force ddnet-libs }
             git clone --depth 1 https://github.com/ddnet/ddnet-libs.git ddnet-libs
+          } else {
+            Write-Host "ddnet-libs already present"
           }
 
       - name: Verify Freeze Assist sources
@@ -43,7 +77,11 @@ jobs:
           $cmake = "CMakeLists.txt"
 
           foreach ($p in @($cpp, $hdr, $cfg, $gcH, $gcCpp, $cmake)) {
-            if (-not (Test-Path $p)) { throw "missing file: $p" }
+            if (-not (Test-Path $p)) {
+              Write-Host "=== tree (depth 3) ==="
+              Get-ChildItem -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 80 FullName
+              throw "missing file: $p"
+            }
             Write-Host "OK exists: $p"
           }
 
@@ -53,7 +91,6 @@ jobs:
             Write-Host "OK pattern [$Label]"
           }
 
-          # ASCII-only patterns (no Cyrillic — avoids PowerShell encoding fails)
           Assert-Pattern $cpp "OnCursorMove" "mouse handling"
           Assert-Pattern $cpp "RenderThreatMarker" "threat marker"
           Assert-Pattern $cpp "m_HookReleasedUntil" "hook release timer"
