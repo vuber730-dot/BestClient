@@ -34,26 +34,40 @@ jobs:
       - name: Verify Freeze Assist sources
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $cpp = "src/game/client/components/bestclient/freeze_assist.cpp"
           $hdr = "src/game/client/components/bestclient/freeze_assist.h"
           $cfg = "src/engine/shared/config_variables_bestclient.h"
+          $gcH = "src/game/client/gameclient.h"
+          $gcCpp = "src/game/client/gameclient.cpp"
+          $cmake = "CMakeLists.txt"
 
-          if (-not (Test-Path $cpp)) { throw "missing freeze_assist.cpp" }
-          if (-not (Test-Path $hdr)) { throw "missing freeze_assist.h" }
-          if (-not (Test-Path $cfg)) { throw "missing config_variables_bestclient.h" }
+          foreach ($p in @($cpp, $hdr, $cfg, $gcH, $gcCpp, $cmake)) {
+            if (-not (Test-Path $p)) { throw "missing file: $p" }
+            Write-Host "OK exists: $p"
+          }
 
-          if (-not (Select-String -Path $cpp -Pattern "OnCursorMove" -Quiet)) { throw "no mouse handling" }
-          if (-not (Select-String -Path $cpp -Pattern "АВОЙД ФРИЗ" -Quiet)) { throw "no RU UI" }
-          if (-not (Select-String -Path $cpp -Pattern "RenderThreatMarker" -Quiet)) { throw "no threat marker" }
-          if (-not (Select-String -Path $cpp -Pattern "m_HookReleasedUntil" -Quiet)) { throw "no hook release timer" }
+          function Assert-Pattern([string]$Path, [string]$Pattern, [string]$Label) {
+            $hit = Select-String -Path $Path -Pattern $Pattern -SimpleMatch -Quiet
+            if (-not $hit) { throw "missing pattern [$Label] in $Path" }
+            Write-Host "OK pattern [$Label]"
+          }
 
-          if (-not (Select-String -Path $cfg -Pattern "TcAvoidFreeze" -Quiet)) { throw "missing TcAvoidFreeze config" }
-          if (-not (Select-String -Path $cfg -Pattern "TcHookAssist" -Quiet)) { throw "missing TcHookAssist config" }
-          if (-not (Select-String -Path $cfg -Pattern "TcFreezeDrawMarker" -Quiet)) { throw "missing TcFreezeDrawMarker config" }
-
-          if (-not (Select-String -Path "src/game/client/gameclient.h" -Pattern "m_FreezeAssist" -Quiet)) { throw "not wired in gameclient.h" }
-          if (-not (Select-String -Path "src/game/client/gameclient.cpp" -Pattern "m_FreezeAssist" -Quiet)) { throw "not wired in gameclient.cpp" }
-          if (-not (Select-String -Path "CMakeLists.txt" -Pattern "freeze_assist" -Quiet)) { throw "not in CMakeLists.txt" }
+          # ASCII-only patterns (no Cyrillic — avoids PowerShell encoding fails)
+          Assert-Pattern $cpp "OnCursorMove" "mouse handling"
+          Assert-Pattern $cpp "RenderThreatMarker" "threat marker"
+          Assert-Pattern $cpp "m_HookReleasedUntil" "hook release timer"
+          Assert-Pattern $cpp "ModuleAvoidFreeze" "avoid module"
+          Assert-Pattern $cpp "m_ForceHookRelease" "force hook release flag"
+          Assert-Pattern $hdr "GetForcedDirection" "header forced direction"
+          Assert-Pattern $hdr "GetForcedHook" "header forced hook"
+          Assert-Pattern $cfg "TcAvoidFreeze" "TcAvoidFreeze config"
+          Assert-Pattern $cfg "TcHookAssist" "TcHookAssist config"
+          Assert-Pattern $cfg "TcFreezeDrawMarker" "TcFreezeDrawMarker config"
+          Assert-Pattern $gcH "m_FreezeAssist" "wired in gameclient.h"
+          Assert-Pattern $gcCpp "m_FreezeAssist" "wired in gameclient.cpp"
+          Assert-Pattern $gcCpp "GetForcedDirection" "snap input force dir"
+          Assert-Pattern $cmake "freeze_assist" "in CMakeLists.txt"
 
           Write-Host "Freeze Assist verify OK"
 
@@ -67,22 +81,25 @@ jobs:
 
       - name: Configure CMake
         shell: pwsh
-        run: >
-          cmake -S . -B build -A x64
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=.
-          -DDEV=OFF
-          -DCLIENT=ON
-          -DSERVER=OFF
-          -DTOOLS=OFF
-          -DVIDEORECORDER=OFF
-          -DVULKAN=OFF
-          -DDISCORD=OFF
-          -DPREFER_BUNDLED_LIBS=ON
+        run: |
+          cmake -S . -B build -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=. `
+            -DDEV=OFF `
+            -DCLIENT=ON `
+            -DSERVER=OFF `
+            -DTOOLS=OFF `
+            -DVIDEORECORDER=OFF `
+            -DVULKAN=OFF `
+            -DDISCORD=OFF `
+            -DPREFER_BUNDLED_LIBS=ON
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed with exit $LASTEXITCODE" }
 
       - name: Build client
         shell: pwsh
-        run: cmake --build build --config Release --target game-client --parallel
+        run: |
+          cmake --build build --config Release --target game-client --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Build failed with exit $LASTEXITCODE" }
 
       - name: Package
         shell: pwsh
