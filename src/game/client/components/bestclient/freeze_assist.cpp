@@ -53,44 +53,41 @@ void CFreezeAssist::SetMenuOpen(bool Open)
 	m_MenuOpen = Open;
 	if(m_MenuOpen)
 	{
-		// Same mouse path as main menu: absolute + visible cursor for UI
 		m_MouseUnlocked = true;
-		m_LastUiMousePos = Ui()->MousePos();
-		Input()->MouseModeAbsolute();
+		Ui()->ClearHotkeys();
+		// Keep relative mouse (game capture) — move soft UI cursor with deltas.
+		// Absolute mode on some builds shows a stuck OS arrow and eats movement.
+		Input()->MouseModeRelative();
 
-		// Place cursor at panel center so it is immediately usable
+		// Put soft cursor in the center of the panel
 		const CUIRect *pScreen = Ui()->Screen();
 		if(pScreen && pScreen->w > 1.f && pScreen->h > 1.f)
 		{
-			const float WinW = (float)Graphics()->WindowWidth();
-			const float WinH = (float)Graphics()->WindowHeight();
 			const vec2 TargetUi(pScreen->w * 0.5f, pScreen->h * 0.5f);
-			const vec2 TargetWin(TargetUi.x / pScreen->w * WinW, TargetUi.y / pScreen->h * WinH);
-			const vec2 Cur = Ui()->UpdatedMousePos();
-			Ui()->OnCursorMove(TargetWin.x - Cur.x, TargetWin.y - Cur.y);
+			const vec2 Cur = Ui()->MousePos();
+			Ui()->OnCursorMove(TargetUi.x - Cur.x, TargetUi.y - Cur.y);
 		}
 	}
-	else if(m_MouseUnlocked)
+	else
 	{
 		Ui()->ClosePopupMenus();
 		Ui()->ClearHotkeys();
 		m_MouseUnlocked = false;
-		// Back to relative aiming like on first join (unless another UI is open)
 		if(!GameClient()->m_Menus.IsActive() && !GameClient()->m_GameConsole.IsActive())
 			Input()->MouseModeRelative();
-		m_LastUiMousePos.reset();
 	}
 }
 
 bool CFreezeAssist::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 {
-	// While our menu is open: feed UI and block Controls aiming
-	if(!m_MenuOpen || !m_MouseUnlocked)
+	if(!m_MenuOpen)
 		return false;
 
+	// Convert engine deltas/absolute into UI space, then move the soft cursor
 	Ui()->ConvertMouseMove(&x, &y, CursorType);
-	Ui()->OnCursorMove(x, y);
-	return true;
+	if(x != 0.0f || y != 0.0f)
+		Ui()->OnCursorMove(x, y);
+	return true; // block Controls aiming while panel is open
 }
 
 bool CFreezeAssist::OnInput(const IInput::CEvent &Event)
@@ -102,7 +99,8 @@ bool CFreezeAssist::OnInput(const IInput::CEvent &Event)
 			return false;
 		if(GameClient()->m_Chat.IsActive() || GameClient()->m_GameConsole.IsActive())
 			return false;
-		if(State == IClient::STATE_ONLINE && GameClient()->m_Menus.IsActive())
+		// Don't fight the main settings menu
+		if(GameClient()->m_Menus.IsActive())
 			return false;
 
 		SetMenuOpen(!m_MenuOpen);
@@ -112,13 +110,14 @@ bool CFreezeAssist::OnInput(const IInput::CEvent &Event)
 	if(!m_MenuOpen)
 		return false;
 
-	// All keys/mouse buttons go to UI while menu is open (blocks game binds)
-	Ui()->OnInput(Event);
 	if((Event.m_Flags & IInput::FLAG_PRESS) && Event.m_Key == KEY_ESCAPE)
 	{
 		SetMenuOpen(false);
 		return true;
 	}
+
+	// Forward mouse clicks / keys to UI (checkboxes, sliders)
+	Ui()->OnInput(Event);
 	return true;
 }
 
@@ -235,7 +234,7 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	// Hold previous decision (still write into input every frame so snap sees it)
+	// Soft hold — short, so it feels like a quick human correction
 	if(m_AvoidDir != 0 && Now < m_AvoidHoldUntil)
 	{
 		Input.m_Direction = m_AvoidDir;
@@ -243,16 +242,14 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	// Cooldown only if threat disappeared; if still threatened, re-evaluate immediately
-	const SThreat Threat = EvaluateThreat(Pos, Vel, (float)g_Config.m_TcAvoidRadius, (float)g_Config.m_TcAvoidLookahead);
-	m_LastThreat = Threat;
-
-	if(Now < m_AvoidCooldownUntil && !Threat.m_Valid)
+	if(Now < m_AvoidCooldownUntil)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
 
+	const SThreat Threat = EvaluateThreat(Pos, Vel, (float)g_Config.m_TcAvoidRadius, (float)g_Config.m_TcAvoidLookahead);
+	m_LastThreat = Threat;
 	if(!Threat.m_Valid)
 	{
 		m_AvoidDir = 0;
@@ -261,20 +258,28 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 
 	const float SpeedX = std::fabs(Vel.x);
 	const float MinSpeed = (float)g_Config.m_TcAvoidMinSpeed / 50.0f;
-	// ~2x more sensitive trigger thresholds
-	const bool ClosingIn = Threat.m_Approach > 14.0f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.55f;
-	const bool FastEnough = SpeedX >= MinSpeed * 0.5f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.65f;
+	// Legit: only step in when clearly closing on freeze or already pressing into it
+	const bool ClosingIn = Threat.m_Approach > 22.0f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.42f;
+	const bool FastEnough = SpeedX >= MinSpeed;
 	const bool PressingInto =
 		(Input.m_Direction > 0 && Threat.m_EscapeDir < 0) ||
 		(Input.m_Direction < 0 && Threat.m_EscapeDir > 0);
-	const bool VeryClose = Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.35f;
+	// If player already strafes away — do nothing (looks human)
+	const bool AlreadyEscaping =
+		(Input.m_Direction > 0 && Threat.m_EscapeDir > 0) ||
+		(Input.m_Direction < 0 && Threat.m_EscapeDir < 0);
 
-	if(!ClosingIn && !PressingInto && !VeryClose)
+	if(AlreadyEscaping)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
-	if(!FastEnough && !PressingInto && !VeryClose && Threat.m_Dist > g_Config.m_TcAvoidRadius * 0.70f)
+	if(!PressingInto && !ClosingIn)
+	{
+		m_AvoidDir = 0;
+		return;
+	}
+	if(!FastEnough && !PressingInto)
 	{
 		m_AvoidDir = 0;
 		return;
@@ -282,7 +287,6 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 
 	m_AvoidDir = Threat.m_EscapeDir;
 	m_AvoidHoldUntil = Now + g_Config.m_TcAvoidHoldMs / 1000.0f;
-	// Shorter effective cooldown when still in danger next frame
 	m_AvoidCooldownUntil = m_AvoidHoldUntil + g_Config.m_TcAvoidCooldownMs / 1000.0f;
 	Input.m_Direction = m_AvoidDir;
 	m_AvoidActive = true;
@@ -352,16 +356,9 @@ void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool Alr
 
 void CFreezeAssist::OnUpdate()
 {
-	// Keep mouse relative during normal play (like first join); absolute only with our menu
-	if(!m_MenuOpen && m_MouseUnlocked)
-	{
-		m_MouseUnlocked = false;
-		if(!GameClient()->m_Menus.IsActive() && !GameClient()->m_GameConsole.IsActive())
-			Input()->MouseModeRelative();
-	}
-
 	if(m_MenuOpen)
 		return;
+
 	if(Client()->State() != IClient::STATE_ONLINE)
 		return;
 
@@ -609,23 +606,16 @@ void CFreezeAssist::OnRender()
 	if(State == IClient::STATE_QUITTING || State == IClient::STATE_RESTARTING)
 		return;
 
-	// Keep absolute mouse while menu open (engine may reset relative each frame)
-	if(m_MenuOpen && m_MouseUnlocked)
-	{
-		Input()->MouseModeAbsolute();
-	}
-
 	if(m_MenuOpen)
 	{
-		Ui()->StartCheck();
-		Ui()->Update();
-		const CUIRect Screen = *Ui()->Screen();
 		Ui()->MapScreen();
+		Ui()->StartCheck();
+		const CUIRect Screen = *Ui()->Screen();
 		RenderMenu(Screen);
 		Ui()->RenderPopupMenus();
+		// Soft cursor follows relative mouse deltas via OnCursorMove
 		RenderTools()->RenderCursor(Ui()->MousePos(), 24.0f);
 		Ui()->FinishCheck();
-		Ui()->ClearHotkeys();
 		return;
 	}
 

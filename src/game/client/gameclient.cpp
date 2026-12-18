@@ -249,7 +249,9 @@ void CGameClient::OnConsoleInit()
 					      &m_HudEditor}); // bestclient
 
 	// build the input stack
+	// FreezeAssist early so its menu gets cursor/clicks before Controls / other UI
 	m_vpInput.insert(m_vpInput.end(), {&m_KeyBinder, // this will take over all input when we want to bind a key
+						  &m_FreezeAssist, // bestclient — must be high for cursor while panel open
 						  &m_HudEditor, // bestclient
 						  &m_Binds.m_SpecialBinds,
 						  &m_GameConsole,
@@ -264,7 +266,6 @@ void CGameClient::OnConsoleInit()
 						  &m_Emoticon,
 						  &m_ImportantAlert,
 						  &m_AdminPanel, // bestclient
-						  &m_FreezeAssist, // bestclient
 						  &m_Menus,
 						  &m_Controls,
 						  &m_TouchControls,
