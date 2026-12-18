@@ -267,25 +267,25 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	// Threat = the freeze tile itself (0 blocks away), not "3 tiles early".
-	// Tee body ~28px; intervene only when overlapping / kissing the ice edge.
-	const float TouchDist = 16.0f; // almost on the freeze pixel
-	const float TriggerDist = 32.0f; // one tile max look
-	const SThreat Threat = EvaluateThreat(Pos, Vel, TriggerDist, 2.f);
+	const float Radius = (float)g_Config.m_TcAvoidRadius;
+	const float Lookahead = (float)g_Config.m_TcAvoidLookahead;
+	// "Right at freeze": only act when almost touching the ice
+	const float EdgeDist = std::max(8.0f, Radius * 0.40f);
+
+	const SThreat Threat = EvaluateThreat(Pos, Vel, Radius, Lookahead);
 	m_LastThreat = Threat;
 
-	if(!Threat.m_Valid || Threat.m_Dist > TouchDist)
+	if(!Threat.m_Valid || Threat.m_Dist > EdgeDist)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
 
-	// Micro-hold: only a few ticks so the player still owns most of the movement
+	// Hold phase: keep stopped at the edge (direction 0), do not run away
 	if(m_AvoidDir != 0 && Now < m_AvoidHoldUntil)
 	{
-		// If player is already holding the safe direction, don't override
-		if(Input.m_Direction == 0 || Input.m_Direction == m_AvoidDir)
-			Input.m_Direction = m_AvoidDir;
+		// m_AvoidDir == 2 means "stop" (encoded); never keep walking off the tile
+		Input.m_Direction = 0;
 		m_AvoidActive = true;
 		return;
 	}
@@ -296,32 +296,34 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
+	const float SpeedX = std::fabs(Vel.x);
+	const float MinSpeed = (float)g_Config.m_TcAvoidMinSpeed / 50.0f;
 	const bool PressingInto =
 		(Input.m_Direction > 0 && Threat.m_EscapeDir < 0) ||
 		(Input.m_Direction < 0 && Threat.m_EscapeDir > 0);
-	const bool ClosingIn = Threat.m_Approach > 8.0f;
-	const bool AlreadyEscaping =
-		(Input.m_Direction > 0 && Threat.m_EscapeDir > 0) ||
-		(Input.m_Direction < 0 && Threat.m_EscapeDir < 0);
+	const bool SlidingIn = Threat.m_Approach > 10.0f && SpeedX >= MinSpeed * 0.35f;
+	const bool AlreadyStopping = Input.m_Direction == 0 && SpeedX < 30.0f;
 
-	// Player already correcting or not walking into ice → leave control to them
-	if(AlreadyEscaping || (!PressingInto && !ClosingIn && Input.m_Direction != 0))
+	// Already standing still at the edge — perfect, leave it
+	if(AlreadyStopping && !SlidingIn)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
-	// Idle next to freeze is fine unless velocity is carrying into it
-	if(Input.m_Direction == 0 && !ClosingIn && Threat.m_Dist > 10.0f)
+	// Only intervene when walking/sliding into freeze
+	if(!PressingInto && !SlidingIn)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
 
-	// Soft tap only (~2–3 ticks), then cooldown — gameplay stays on the tee
-	m_AvoidDir = Threat.m_EscapeDir;
-	m_AvoidHoldUntil = Now + 0.04f; // ~40ms
-	m_AvoidCooldownUntil = Now + 0.14f; // short pause so it doesn't spam
-	Input.m_Direction = m_AvoidDir;
+	// STOP at freeze: cancel direction (do not push away)
+	Input.m_Direction = 0;
+	m_AvoidDir = 2; // marker: active stop (not left/right)
+	const float HoldMs = std::min((float)g_Config.m_TcAvoidHoldMs, 80.0f);
+	const float CoolMs = std::max((float)g_Config.m_TcAvoidCooldownMs, 80.0f);
+	m_AvoidHoldUntil = Now + HoldMs / 1000.0f;
+	m_AvoidCooldownUntil = m_AvoidHoldUntil + CoolMs / 1000.0f;
 	m_AvoidActive = true;
 }
 
@@ -409,7 +411,7 @@ void CFreezeAssist::OnUpdate()
 	// Re-assert forced inputs every frame after Controls built them
 	auto &Input = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
 	if(m_AvoidActive && m_AvoidDir != 0)
-		Input.m_Direction = m_AvoidDir;
+		Input.m_Direction = (m_AvoidDir == 2) ? 0 : m_AvoidDir;
 	if(m_ForceHookRelease)
 		Input.m_Hook = 0;
 }

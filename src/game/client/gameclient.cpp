@@ -682,8 +682,8 @@ int CGameClient::OnSnapInput(int *pData, bool Dummy, bool Force)
 		if(Size >= (int)sizeof(CNetObj_PlayerInput))
 		{
 			auto *pInput = reinterpret_cast<CNetObj_PlayerInput *>(pData);
-			const int ForcedDir = m_FreezeAssist.GetForcedDirection();
-			if(ForcedDir != 0)
+			int ForcedDir = 0;
+			if(m_FreezeAssist.TryGetForcedDirection(ForcedDir))
 				pInput->m_Direction = ForcedDir;
 			int ForcedHook = 0;
 			if(m_FreezeAssist.GetForcedHook(ForcedHook))
@@ -748,8 +748,8 @@ void CGameClient::PrepareInputForSend(int *pData, int Size, bool Dummy)
 	if(!Dummy && Size >= (int)sizeof(CNetObj_PlayerInput))
 	{
 		auto *pInput = reinterpret_cast<CNetObj_PlayerInput *>(pData);
-		const int ForcedDir = m_FreezeAssist.GetForcedDirection();
-		if(ForcedDir != 0)
+		int ForcedDir = 0;
+		if(m_FreezeAssist.TryGetForcedDirection(ForcedDir))
 			pInput->m_Direction = ForcedDir;
 		int ForcedHook = 0;
 		if(m_FreezeAssist.GetForcedHook(ForcedHook))

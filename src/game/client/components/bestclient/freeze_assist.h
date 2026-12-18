@@ -78,8 +78,15 @@ public:
 	bool OnInput(const IInput::CEvent &Event) override;
 	bool OnCursorMove(float x, float y, IInput::ECursorType CursorType) override;
 
-	// Applied in OnSnapInput / PrepareInputForSend so the tee actually moves/reacts
-	int GetForcedDirection() const { return (m_AvoidActive && m_AvoidDir != 0) ? m_AvoidDir : 0; }
+	// Applied in OnSnapInput / PrepareInputForSend. Returns true when Avoid overrides direction.
+	// DirOut is -1/0/+1 (0 = stop at freeze edge).
+	bool TryGetForcedDirection(int &DirOut) const
+	{
+		if(!m_AvoidActive || m_AvoidDir == 0)
+			return false;
+		DirOut = (m_AvoidDir == 2) ? 0 : m_AvoidDir; // 2 = stop marker
+		return true;
+	}
 	// Returns true and sets HookOut when Hook Assist forces release this frame
 	bool GetForcedHook(int &HookOut) const
 	{

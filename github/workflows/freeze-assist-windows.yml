@@ -96,15 +96,18 @@ jobs:
           Assert-Pattern $cpp "m_HookReleasedUntil" "hook release timer"
           Assert-Pattern $cpp "ModuleAvoidFreeze" "avoid module"
           Assert-Pattern $cpp "m_ForceHookRelease" "force hook release flag"
-          Assert-Pattern $hdr "GetForcedDirection" "header forced direction"
+          Assert-Pattern $hdr "TryGetForcedDirection" "header forced direction"
           Assert-Pattern $hdr "GetForcedHook" "header forced hook"
           Assert-Pattern $cfg "TcAvoidFreeze" "TcAvoidFreeze config"
           Assert-Pattern $cfg "TcHookAssist" "TcHookAssist config"
           Assert-Pattern $cfg "TcFreezeDrawMarker" "TcFreezeDrawMarker config"
           Assert-Pattern $gcH "m_FreezeAssist" "wired in gameclient.h"
           Assert-Pattern $gcCpp "m_FreezeAssist" "wired in gameclient.cpp"
-          Assert-Pattern $gcCpp "GetForcedDirection" "snap input force dir"
+          Assert-Pattern $gcCpp "TryGetForcedDirection" "snap input force dir"
           Assert-Pattern $cmake "freeze_assist" "in CMakeLists.txt"
+          $ver = "src/game/client/components/bestclient/version.h"
+          if (-not (Test-Path $ver)) { throw "missing version.h" }
+          Assert-Pattern $ver "3.1.1" "client version 3.1.1"
 
           Write-Host "Freeze Assist verify OK"
 
