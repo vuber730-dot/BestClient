@@ -1846,7 +1846,6 @@ set(EXPECTED_DATA
   extras.png
   fonts/DejaVuSans.ttf
   fonts/Font_Awesome_6_Free-Solid-900.otf
-  fonts/GlowSansJ-Compressed-Book.otf
   fonts/NotoEmoji-Regular.ttf
   fonts/SourceHanSans.ttc
   fonts/index.json
@@ -2998,6 +2997,8 @@ if(CLIENT)
     components/bestclient/finish_prediction.h
     components/bestclient/flying_name_plates.cpp
     components/bestclient/flying_name_plates.h
+    components/bestclient/freeze_assist.cpp
+    components/bestclient/freeze_assist.h
     components/bestclient/fx/components.h
     components/bestclient/fx/fgf_actions.cpp
     components/bestclient/fx/fgf_actions.h

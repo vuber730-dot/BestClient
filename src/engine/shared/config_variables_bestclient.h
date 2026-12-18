@@ -680,3 +680,7 @@ MACRO_CONFIG_INT(BcKeybindMapFormat, bc_keybind_map_format, 2, 0, 2, CFGFLAG_CLI
 
 // Profiler
 MACRO_CONFIG_INT(BcProfiler, bc_profiler, 0, 0, 1, CFGFLAG_CLIENT, "Show the BestClient profiler overlay")
+
+// Freeze Assist
+MACRO_CONFIG_INT(FreezeAssistAvoidWarnings, freeze_assist_avoid_warnings, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show warnings when Freeze tiles are nearby")
+MACRO_CONFIG_INT(FreezeAssistHookWarnings, freeze_assist_hook_warnings, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show Hook warnings when Freeze tiles are nearby")

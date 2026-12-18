@@ -42,6 +42,7 @@
 #include "components/bestclient/fast_actions.h" // bestclient
 #include "components/bestclient/fast_practice.h" // bestclient
 #include "components/bestclient/finish_prediction.h" // bestclient
+#include "components/bestclient/freeze_assist.h" // bestclient
 #include "components/bestclient/flying_name_plates.h" // bestclient
 #include "components/bestclient/gradient.h" // bestclient
 #include "components/bestclient/jelly_tee.h" // bestclient
@@ -314,6 +315,7 @@ public:
 	CPlayers m_Players;
 	CNamePlates m_NamePlates;
 	CFreezeBars m_FreezeBars;
+	CFreezeAssist m_FreezeAssist; // bestclient
 	CItems m_Items;
 	CMapImages m_MapImages;
 

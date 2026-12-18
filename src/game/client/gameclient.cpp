@@ -192,6 +192,7 @@ void CGameClient::OnConsoleInit()
 					      &m_Particles.m_RenderExtra,
 					      &m_Particles.m_RenderGeneral,
 					      &m_FreezeBars,
+					      &m_FreezeAssist, // bestclient
 					      &m_DamageInd,
 					      &m_PlayerIndicator, // TClient
 					      &m_Mod, // TClient
@@ -263,6 +264,7 @@ void CGameClient::OnConsoleInit()
 						  &m_Emoticon,
 						  &m_ImportantAlert,
 						  &m_AdminPanel, // bestclient
+						  &m_FreezeAssist, // bestclient
 						  &m_Menus,
 						  &m_Controls,
 						  &m_TouchControls,
