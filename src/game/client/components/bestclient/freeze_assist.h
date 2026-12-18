@@ -36,6 +36,7 @@ private:
 	float m_HookThreatSince = -1.f;
 	bool m_HookActive = false;
 	bool m_HookJustReleased = false;
+	bool m_ForceHookRelease = false;
 	float m_HookReleasedUntil = 0.f;
 
 	CButtonContainer m_BtnAvoid;
@@ -70,6 +71,20 @@ public:
 	void OnRender() override;
 	bool OnInput(const IInput::CEvent &Event) override;
 	bool OnCursorMove(float x, float y, IInput::ECursorType CursorType) override;
+
+	// Applied in OnSnapInput / PrepareInputForSend so the tee actually moves/reacts
+	int GetForcedDirection() const { return (m_AvoidActive && m_AvoidDir != 0) ? m_AvoidDir : 0; }
+	// Returns true and sets HookOut when Hook Assist forces release this frame
+	bool GetForcedHook(int &HookOut) const
+	{
+		if(m_ForceHookRelease)
+		{
+			HookOut = 0;
+			return true;
+		}
+		return false;
+	}
+	bool IsMenuOpen() const { return m_MenuOpen; }
 };
 
 #endif

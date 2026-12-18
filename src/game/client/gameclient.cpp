@@ -676,7 +676,19 @@ int CGameClient::OnSnapInput(int *pData, bool Dummy, bool Force)
 	// bestclient
 	if(!Dummy)
 	{
-		return m_Controls.SnapInput(pData);
+		const int Size = m_Controls.SnapInput(pData);
+		// Freeze Assist: force direction / hook release into the packet the server actually gets
+		if(Size >= (int)sizeof(CNetObj_PlayerInput))
+		{
+			auto *pInput = reinterpret_cast<CNetObj_PlayerInput *>(pData);
+			const int ForcedDir = m_FreezeAssist.GetForcedDirection();
+			if(ForcedDir != 0)
+				pInput->m_Direction = ForcedDir;
+			int ForcedHook = 0;
+			if(m_FreezeAssist.GetForcedHook(ForcedHook))
+				pInput->m_Hook = ForcedHook;
+		}
+		return Size;
 	}
 	if(m_aLocalIds[!g_Config.m_ClDummy] < 0)
 	{
@@ -731,6 +743,17 @@ int CGameClient::OnSnapInput(int *pData, bool Dummy, bool Force)
 void CGameClient::PrepareInputForSend(int *pData, int Size, bool Dummy)
 {
 	m_FastPractice.PrepareInputForSend(pData, Size, Dummy);
+	// Freeze Assist must win over other input filters for the local tee
+	if(!Dummy && Size >= (int)sizeof(CNetObj_PlayerInput))
+	{
+		auto *pInput = reinterpret_cast<CNetObj_PlayerInput *>(pData);
+		const int ForcedDir = m_FreezeAssist.GetForcedDirection();
+		if(ForcedDir != 0)
+			pInput->m_Direction = ForcedDir;
+		int ForcedHook = 0;
+		if(m_FreezeAssist.GetForcedHook(ForcedHook))
+			pInput->m_Hook = ForcedHook;
+	}
 }
 // bestclient
 

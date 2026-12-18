@@ -1364,7 +1364,6 @@ set(EXPECTED_DATA
   # tidy-alphabetical-start
   BestClient/ActayWide-Bold.otf
   BestClient/bc_dev_icon.png
-  BestClient/bc_fake_icon.png
   BestClient/bc_icon.png
   BestClient/bc_light_icon.png
   BestClient/client_icons/ego.png # bestclient

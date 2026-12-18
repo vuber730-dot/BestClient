@@ -28,6 +28,7 @@ void CFreezeAssist::OnReset()
 	m_HookThreatSince = -1.f;
 	m_HookActive = false;
 	m_HookJustReleased = false;
+	m_ForceHookRelease = false;
 	m_HookReleasedUntil = 0.f;
 }
 
@@ -40,6 +41,7 @@ void CFreezeAssist::OnRelease()
 	m_HookThreatSince = -1.f;
 	m_HookActive = false;
 	m_HookJustReleased = false;
+	m_ForceHookRelease = false;
 	m_HookReleasedUntil = 0.f;
 }
 
@@ -51,41 +53,38 @@ void CFreezeAssist::SetMenuOpen(bool Open)
 	m_MenuOpen = Open;
 	if(m_MenuOpen)
 	{
-		// Unlock mouse for UI: absolute mode + feed UI cursor path
+		// Same mouse path as main menu: absolute + visible cursor for UI
 		m_MouseUnlocked = true;
 		m_LastUiMousePos = Ui()->MousePos();
 		Input()->MouseModeAbsolute();
-		// Center UI cursor in panel area
+
+		// Place cursor at panel center so it is immediately usable
 		const CUIRect *pScreen = Ui()->Screen();
-		const vec2 WindowSize = vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight());
-		const vec2 TargetUi = vec2(pScreen->w * 0.5f, pScreen->h * 0.5f);
-		const vec2 TargetWin = TargetUi / vec2(pScreen->w, pScreen->h) * WindowSize;
-		const vec2 Cur = Ui()->UpdatedMousePos();
-		Ui()->OnCursorMove(TargetWin.x - Cur.x, TargetWin.y - Cur.y);
+		if(pScreen && pScreen->w > 1.f && pScreen->h > 1.f)
+		{
+			const float WinW = (float)Graphics()->WindowWidth();
+			const float WinH = (float)Graphics()->WindowHeight();
+			const vec2 TargetUi(pScreen->w * 0.5f, pScreen->h * 0.5f);
+			const vec2 TargetWin(TargetUi.x / pScreen->w * WinW, TargetUi.y / pScreen->h * WinH);
+			const vec2 Cur = Ui()->UpdatedMousePos();
+			Ui()->OnCursorMove(TargetWin.x - Cur.x, TargetWin.y - Cur.y);
+		}
 	}
 	else if(m_MouseUnlocked)
 	{
 		Ui()->ClosePopupMenus();
 		Ui()->ClearHotkeys();
 		m_MouseUnlocked = false;
-		// Restore relative mouse for aiming (unless another UI needs absolute)
+		// Back to relative aiming like on first join (unless another UI is open)
 		if(!GameClient()->m_Menus.IsActive() && !GameClient()->m_GameConsole.IsActive())
 			Input()->MouseModeRelative();
-		if(m_LastUiMousePos.has_value())
-		{
-			const CUIRect *pScreen = Ui()->Screen();
-			const vec2 WindowSize = vec2(Graphics()->WindowWidth(), Graphics()->WindowHeight());
-			const vec2 TargetWin = m_LastUiMousePos.value() / vec2(pScreen->w, pScreen->h) * WindowSize;
-			const vec2 Cur = Ui()->UpdatedMousePos();
-			Ui()->OnCursorMove(TargetWin.x - Cur.x, TargetWin.y - Cur.y);
-		}
 		m_LastUiMousePos.reset();
 	}
 }
 
 bool CFreezeAssist::OnCursorMove(float x, float y, IInput::ECursorType CursorType)
 {
-	// Consume mouse deltas while menu is open so Controls does not aim
+	// While our menu is open: feed UI and block Controls aiming
 	if(!m_MenuOpen || !m_MouseUnlocked)
 		return false;
 
@@ -129,47 +128,60 @@ CFreezeAssist::SThreat CFreezeAssist::EvaluateThreat(vec2 Pos, vec2 Vel, float R
 	if(!Collision() || Radius <= 1.f)
 		return Out;
 
-	// Predict a few steps along velocity for more reliable detection
+	// ~2x denser prediction: 5 samples along the trajectory (was 2)
 	const float Dt = LookaheadTicks / 50.0f;
-	const vec2 PredPos = Pos + Vel * Dt;
-	// Also sample mid-point to catch tight corners
-	const vec2 MidPos = Pos + Vel * (Dt * 0.5f);
+	const float Speed = length(Vel);
+	// Expand search when moving fast so we catch freeze earlier
+	const float EffectiveRadius = Radius + std::min(48.f, Speed * Dt * 0.35f);
+
+	vec2 Samples[5];
+	Samples[0] = Pos;
+	Samples[1] = Pos + Vel * (Dt * 0.25f);
+	Samples[2] = Pos + Vel * (Dt * 0.50f);
+	Samples[3] = Pos + Vel * (Dt * 0.75f);
+	Samples[4] = Pos + Vel * Dt;
 
 	const int CenterX = (int)std::floor(Pos.x / 32.0f);
 	const int CenterY = (int)std::floor(Pos.y / 32.0f);
-	const int TileRadius = (int)std::ceil(Radius / 32.0f) + 3;
+	const int TileRadius = (int)std::ceil(EffectiveRadius / 32.0f) + 4;
 
 	float BestScore = 1e12f;
 	vec2 BestIce = Pos;
 	float BestDist = 1e9f;
 	float BestApproach = 0.f;
 
+	auto ClosestOnTile = [](const vec2 &P, const vec2 &TileCenter) {
+		return vec2(
+			std::clamp(P.x, TileCenter.x - 16.0f, TileCenter.x + 16.0f),
+			std::clamp(P.y, TileCenter.y - 16.0f, TileCenter.y + 16.0f));
+	};
+
 	auto ScoreTile = [&](const vec2 &TileCenter) {
-		const vec2 ClosestNow(
-			std::clamp(Pos.x, TileCenter.x - 16.0f, TileCenter.x + 16.0f),
-			std::clamp(Pos.y, TileCenter.y - 16.0f, TileCenter.y + 16.0f));
-		const vec2 ClosestMid(
-			std::clamp(MidPos.x, TileCenter.x - 16.0f, TileCenter.x + 16.0f),
-			std::clamp(MidPos.y, TileCenter.y - 16.0f, TileCenter.y + 16.0f));
-		const vec2 ClosestPred(
-			std::clamp(PredPos.x, TileCenter.x - 16.0f, TileCenter.x + 16.0f),
-			std::clamp(PredPos.y, TileCenter.y - 16.0f, TileCenter.y + 16.0f));
+		float MinDist = 1e9f;
+		float DistNow = 1e9f;
+		float DistPred = 1e9f;
+		for(int i = 0; i < 5; i++)
+		{
+			const vec2 C = ClosestOnTile(Samples[i], TileCenter);
+			const float D = distance(Samples[i], C);
+			if(D < MinDist)
+				MinDist = D;
+			if(i == 0)
+				DistNow = D;
+			if(i == 4)
+				DistPred = D;
+		}
 
-		const float DistNow = distance(Pos, ClosestNow);
-		const float DistMid = distance(MidPos, ClosestMid);
-		const float DistPred = distance(PredPos, ClosestPred);
-
-		if(DistNow > Radius && DistMid > Radius && DistPred > Radius)
+		if(MinDist > EffectiveRadius)
 			return;
 
-		// How fast we close the gap (positive = approaching)
-		const float Approach = DistNow - DistPred;
-		// Prefer tiles we are about to hit soon and that are close
-		const float Score = DistPred * 1.15f + DistMid * 0.35f - Approach * 10.0f;
+		const float Approach = DistNow - DistPred; // >0 closing in
+		// Heavily weight imminent hits and approach speed (~2x more aggressive)
+		const float Score = DistPred * 0.90f + MinDist * 0.45f - Approach * 18.0f - (DistNow < Radius * 0.5f ? 40.f : 0.f);
 		if(Score < BestScore)
 		{
 			BestScore = Score;
-			BestIce = ClosestNow;
+			BestIce = ClosestOnTile(Pos, TileCenter);
 			BestDist = DistNow;
 			BestApproach = Approach;
 		}
@@ -189,7 +201,8 @@ CFreezeAssist::SThreat CFreezeAssist::EvaluateThreat(vec2 Pos, vec2 Vel, float R
 		}
 	}
 
-	if(BestDist > Radius * 1.08f && BestScore > Radius * 1.2f)
+	// Accept threats a bit farther / lower score threshold than before
+	if(BestDist > EffectiveRadius * 1.05f && BestScore > EffectiveRadius * 0.95f)
 		return Out;
 
 	Out.m_Valid = true;
@@ -197,20 +210,16 @@ CFreezeAssist::SThreat CFreezeAssist::EvaluateThreat(vec2 Pos, vec2 Vel, float R
 	Out.m_Dist = BestDist;
 	Out.m_Approach = BestApproach;
 
-	// Escape direction: push away from the ice on X axis
+	// Escape on X: away from ice; if nearly vertical, reverse current run direction
 	const float Dx = BestIce.x - Pos.x;
-	if(Dx > 8.0f)
+	if(Dx > 6.0f)
 		Out.m_EscapeDir = -1;
-	else if(Dx < -8.0f)
+	else if(Dx < -6.0f)
 		Out.m_EscapeDir = 1;
+	else if(std::fabs(Vel.x) > 10.0f)
+		Out.m_EscapeDir = (Vel.x > 0.0f) ? -1 : 1;
 	else
-	{
-		// Nearly above/below — prefer opposite of current velocity, or left as default
-		if(std::fabs(Vel.x) > 15.0f)
-			Out.m_EscapeDir = (Vel.x > 0.0f) ? -1 : 1;
-		else
-			Out.m_EscapeDir = -1;
-	}
+		Out.m_EscapeDir = -1;
 	return Out;
 }
 
@@ -226,7 +235,7 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	// Hold previous decision for smoothness
+	// Hold previous decision (still write into input every frame so snap sees it)
 	if(m_AvoidDir != 0 && Now < m_AvoidHoldUntil)
 	{
 		Input.m_Direction = m_AvoidDir;
@@ -234,14 +243,16 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	if(Now < m_AvoidCooldownUntil)
+	// Cooldown only if threat disappeared; if still threatened, re-evaluate immediately
+	const SThreat Threat = EvaluateThreat(Pos, Vel, (float)g_Config.m_TcAvoidRadius, (float)g_Config.m_TcAvoidLookahead);
+	m_LastThreat = Threat;
+
+	if(Now < m_AvoidCooldownUntil && !Threat.m_Valid)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
 
-	const SThreat Threat = EvaluateThreat(Pos, Vel, (float)g_Config.m_TcAvoidRadius, (float)g_Config.m_TcAvoidLookahead);
-	m_LastThreat = Threat;
 	if(!Threat.m_Valid)
 	{
 		m_AvoidDir = 0;
@@ -250,19 +261,20 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 
 	const float SpeedX = std::fabs(Vel.x);
 	const float MinSpeed = (float)g_Config.m_TcAvoidMinSpeed / 50.0f;
-	const bool ClosingIn = Threat.m_Approach > 28.0f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.38f;
-	const bool FastEnough = SpeedX >= MinSpeed || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.42f;
+	// ~2x more sensitive trigger thresholds
+	const bool ClosingIn = Threat.m_Approach > 14.0f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.55f;
+	const bool FastEnough = SpeedX >= MinSpeed * 0.5f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.65f;
 	const bool PressingInto =
 		(Input.m_Direction > 0 && Threat.m_EscapeDir < 0) ||
 		(Input.m_Direction < 0 && Threat.m_EscapeDir > 0);
+	const bool VeryClose = Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.35f;
 
-	// Don't fight the player if they are not in danger and not walking into the ice
-	if(!ClosingIn && !PressingInto)
+	if(!ClosingIn && !PressingInto && !VeryClose)
 	{
 		m_AvoidDir = 0;
 		return;
 	}
-	if(!FastEnough && !PressingInto && Threat.m_Dist > g_Config.m_TcAvoidRadius * 0.55f)
+	if(!FastEnough && !PressingInto && !VeryClose && Threat.m_Dist > g_Config.m_TcAvoidRadius * 0.70f)
 	{
 		m_AvoidDir = 0;
 		return;
@@ -270,6 +282,7 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 
 	m_AvoidDir = Threat.m_EscapeDir;
 	m_AvoidHoldUntil = Now + g_Config.m_TcAvoidHoldMs / 1000.0f;
+	// Shorter effective cooldown when still in danger next frame
 	m_AvoidCooldownUntil = m_AvoidHoldUntil + g_Config.m_TcAvoidCooldownMs / 1000.0f;
 	Input.m_Direction = m_AvoidDir;
 	m_AvoidActive = true;
@@ -280,6 +293,7 @@ void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool Alr
 	const float Now = Client()->LocalTime();
 	auto &Input = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
 	m_HookActive = false;
+	m_ForceHookRelease = false;
 
 	// Clear "just released" after a short display window
 	if(m_HookJustReleased && Now >= m_HookReleasedUntil)
@@ -308,8 +322,8 @@ void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool Alr
 	}
 
 	const float PullSens = g_Config.m_TcHookPullFactor / 100.0f;
-	const bool PullToward = Threat.m_Approach > (26.0f * (1.15f - PullSens * 0.85f));
-	const bool VeryClose = Threat.m_Dist < g_Config.m_TcHookRadius * (0.52f - PullSens * 0.18f);
+	const bool PullToward = Threat.m_Approach > (20.0f * (1.15f - PullSens * 0.85f));
+	const bool VeryClose = Threat.m_Dist < g_Config.m_TcHookRadius * (0.58f - PullSens * 0.18f);
 	if(!PullToward && !VeryClose)
 	{
 		m_HookThreatSince = -1.f;
@@ -323,13 +337,14 @@ void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool Alr
 	const float HeldMs = (Now - m_HookThreatSince) * 1000.0f;
 	const float Close = std::clamp(1.f - Threat.m_Dist / (float)std::max(1, g_Config.m_TcHookRadius), 0.f, 1.f);
 	// Release sooner when very close and pull is strong
-	const float Effective = g_Config.m_TcHookHoldMs * (1.f - Close * 0.60f * PullSens);
+	const float Effective = g_Config.m_TcHookHoldMs * (1.f - Close * 0.65f * PullSens);
 
 	if(HeldMs >= Effective)
 	{
 		Input.m_Hook = 0;
+		m_ForceHookRelease = true; // so OnSnapInput actually sends hook=0
 		m_HookJustReleased = true;
-		m_HookReleasedUntil = Now + 0.55f; // show alert a bit longer
+		m_HookReleasedUntil = Now + 0.55f;
 		m_HookThreatSince = -1.f;
 		m_HookActive = true;
 	}
@@ -337,6 +352,14 @@ void CFreezeAssist::ModuleHookAssist(vec2 Pos, vec2 Vel, bool HookHeld, bool Alr
 
 void CFreezeAssist::OnUpdate()
 {
+	// Keep mouse relative during normal play (like first join); absolute only with our menu
+	if(!m_MenuOpen && m_MouseUnlocked)
+	{
+		m_MouseUnlocked = false;
+		if(!GameClient()->m_Menus.IsActive() && !GameClient()->m_GameConsole.IsActive())
+			Input()->MouseModeRelative();
+	}
+
 	if(m_MenuOpen)
 		return;
 	if(Client()->State() != IClient::STATE_ONLINE)
@@ -352,6 +375,13 @@ void CFreezeAssist::OnUpdate()
 
 	ModuleAvoidFreeze(Core.m_Pos, Core.m_Vel, Frozen);
 	ModuleHookAssist(Core.m_Pos, Core.m_Vel, HookHeld, Frozen);
+
+	// Re-assert forced inputs every frame after Controls built them
+	auto &Input = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+	if(m_AvoidActive && m_AvoidDir != 0)
+		Input.m_Direction = m_AvoidDir;
+	if(m_ForceHookRelease)
+		Input.m_Hook = 0;
 }
 
 void CFreezeAssist::RenderAlert(const CUIRect &Screen, float Alpha) const
