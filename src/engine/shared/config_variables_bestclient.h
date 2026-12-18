@@ -681,8 +681,11 @@ MACRO_CONFIG_INT(BcKeybindMapFormat, bc_keybind_map_format, 2, 0, 2, CFGFLAG_CLI
 // Profiler
 MACRO_CONFIG_INT(BcProfiler, bc_profiler, 0, 0, 1, CFGFLAG_CLIENT, "Show the BestClient profiler overlay")
 
-// Freeze Assist
-MACRO_CONFIG_INT(FreezeAssistAvoidWarnings, freeze_assist_avoid_warnings, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show warnings when Freeze tiles are nearby")
-MACRO_CONFIG_INT(FreezeAssistHookWarnings, freeze_assist_hook_warnings, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show Hook warnings when Freeze tiles are nearby")
-MACRO_CONFIG_INT(FreezeAssistAvoidRadius, freeze_assist_avoid_radius, 58, 20, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Avoid Freeze detection radius in pixels")
-MACRO_CONFIG_INT(FreezeAssistHookRadius, freeze_assist_hook_radius, 58, 20, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Hook Assist detection radius in pixels")
+// Teeclient Freeze Assist
+MACRO_CONFIG_INT(TcFreezeAssist, tc_freeze_assist, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: auto-jump when near freeze")
+MACRO_CONFIG_INT(TcFreezeHookAssist, tc_freeze_hook_assist, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: auto-release hook near freeze after hold time")
+MACRO_CONFIG_INT(TcFreezeRadius, tc_freeze_radius, 48, 20, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: freeze detect radius for jump (px)")
+MACRO_CONFIG_INT(TcFreezeHookRadius, tc_freeze_hook_radius, 64, 20, 200, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: freeze detect radius for hook release (px)")
+MACRO_CONFIG_INT(TcFreezeHookHoldMs, tc_freeze_hook_hold_ms, 250, 50, 2000, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: ms holding hook near freeze before auto-release")
+MACRO_CONFIG_INT(TcFreezeOpacity, tc_freeze_opacity, 90, 20, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: alert opacity percent")
+MACRO_CONFIG_INT(TcFreezeShowAlert, tc_freeze_show_alert, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Teeclient: show on-screen freeze alert")
