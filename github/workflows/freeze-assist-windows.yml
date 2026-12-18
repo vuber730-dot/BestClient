@@ -30,9 +30,6 @@ jobs:
           Write-Host "Repo root contents:"
           Get-ChildItem -Force | Select-Object Name, Mode | Format-Table -AutoSize
 
-          # Support both layouts:
-          # 1) patch files already at repo root (src/, CMakeLists.txt, ...)
-          # 2) patch shipped as tee_patch/ subfolder from the zip
           $overlay = $null
           if (Test-Path "tee_patch/src/game/client/components/bestclient/freeze_assist.cpp") {
             $overlay = "tee_patch"
@@ -47,13 +44,41 @@ jobs:
             Write-Host "No tee_patch/ overlay folder — expecting sources at repo root"
           }
 
-          $candidates = @(
+          foreach ($c in @(
             "src/game/client/components/bestclient/freeze_assist.cpp",
-            "tee_patch/src/game/client/components/bestclient/freeze_assist.cpp"
-          )
-          foreach ($c in $candidates) {
+            "src/game/client/components/bestclient/version.h"
+          )) {
             if (Test-Path $c) { Write-Host "FOUND $c" } else { Write-Host "missing $c" }
           }
+
+      - name: Set client version 3.1.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $f = "src/game/client/components/bestclient/version.h"
+          if (-not (Test-Path $f)) {
+            $dir = Split-Path $f -Parent
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            @(
+              '#ifndef GAME_CLIENT_COMPONENTS_BESTCLIENT_VERSION_H',
+              '#define GAME_CLIENT_COMPONENTS_BESTCLIENT_VERSION_H',
+              '#define BESTCLIENT_VERSION "3.1.1"',
+              '#endif'
+            ) | Set-Content -Path $f -Encoding utf8
+            Write-Host "Created $f"
+          } else {
+            $c = Get-Content -Raw -Path $f
+            $c = [regex]::Replace($c, '#define\s+BESTCLIENT_VERSION\s+"[^"]*"', '#define BESTCLIENT_VERSION "3.1.1"')
+            $c = [regex]::Replace($c, '#define\s+BESTCLIENT_VERSION_MAJOR\s+\d+', '#define BESTCLIENT_VERSION_MAJOR 3')
+            $c = [regex]::Replace($c, '#define\s+BESTCLIENT_VERSION_MINOR\s+\d+', '#define BESTCLIENT_VERSION_MINOR 1')
+            $c = [regex]::Replace($c, '#define\s+BESTCLIENT_VERSION_PATCH\s+\d+', '#define BESTCLIENT_VERSION_PATCH 1')
+            if ($c -notmatch 'BESTCLIENT_VERSION\s+"') {
+              $c = $c.TrimEnd() + "`n#define BESTCLIENT_VERSION `"3.1.1`"`n"
+            }
+            Set-Content -Path $f -Value $c -Encoding utf8
+            Write-Host "Patched $f"
+          }
+          Select-String -Path $f -Pattern 'BESTCLIENT_VERSION' | ForEach-Object { $_.Line }
 
       - name: Ensure ddnet-libs present
         shell: pwsh
@@ -135,7 +160,7 @@ jobs:
       - name: Build client
         shell: pwsh
         run: |
-          cmake --build build --config Release --target game-client --parallel
+          cmake --build build --config Release --target game-client --parallel -- /v:m
           if ($LASTEXITCODE -ne 0) { throw "Build failed with exit $LASTEXITCODE" }
 
       - name: Package
