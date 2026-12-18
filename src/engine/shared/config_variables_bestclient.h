@@ -681,12 +681,12 @@ MACRO_CONFIG_INT(BcKeybindMapFormat, bc_keybind_map_format, 2, 0, 2, CFGFLAG_CLI
 // Profiler
 MACRO_CONFIG_INT(BcProfiler, bc_profiler, 0, 0, 1, CFGFLAG_CLIENT, "Show the BestClient profiler overlay")
 
-// Freeze Assist (Teeclient) — legit defaults: short soft correction only near freeze
+// Freeze Assist (Teeclient) — one step off freeze edge, never runs far away
 MACRO_CONFIG_INT(TcAvoidFreeze, tc_avoid_freeze, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Automatically change direction to avoid freeze tiles")
-MACRO_CONFIG_INT(TcAvoidRadius, tc_avoid_radius, 88, 24, 220, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Detection radius for Avoid Freeze in pixels")
-MACRO_CONFIG_INT(TcAvoidLookahead, tc_avoid_lookahead, 6, 2, 20, CFGFLAG_CLIENT | CFGFLAG_SAVE, "How many ticks ahead to predict freeze collisions")
-MACRO_CONFIG_INT(TcAvoidMinSpeed, tc_avoid_min_speed, 100, 0, 400, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Minimum horizontal speed (units) to trigger Avoid Freeze")
-MACRO_CONFIG_INT(TcAvoidHoldMs, tc_avoid_hold_ms, 90, 40, 600, CFGFLAG_CLIENT | CFGFLAG_SAVE, "How long to hold the escape direction in ms")
+MACRO_CONFIG_INT(TcAvoidRadius, tc_avoid_radius, 48, 24, 220, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Detection radius for Avoid Freeze in pixels")
+MACRO_CONFIG_INT(TcAvoidLookahead, tc_avoid_lookahead, 4, 2, 20, CFGFLAG_CLIENT | CFGFLAG_SAVE, "How many ticks ahead to predict freeze collisions")
+MACRO_CONFIG_INT(TcAvoidMinSpeed, tc_avoid_min_speed, 60, 0, 400, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Minimum horizontal speed (units) to trigger Avoid Freeze")
+MACRO_CONFIG_INT(TcAvoidHoldMs, tc_avoid_hold_ms, 60, 40, 600, CFGFLAG_CLIENT | CFGFLAG_SAVE, "How long to hold the escape direction in ms")
 MACRO_CONFIG_INT(TcAvoidCooldownMs, tc_avoid_cooldown_ms, 120, 0, 400, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Cooldown after an avoid action in ms")
 MACRO_CONFIG_INT(TcHookAssist, tc_hook_assist, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Auto-release hook when pulling into freeze")
 MACRO_CONFIG_INT(TcHookRadius, tc_hook_radius, 100, 24, 240, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Detection radius for Hook Assist in pixels")

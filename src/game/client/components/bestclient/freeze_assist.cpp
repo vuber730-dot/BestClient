@@ -55,18 +55,24 @@ void CFreezeAssist::SetMenuOpen(bool Open)
 	{
 		m_MouseUnlocked = true;
 		Ui()->ClearHotkeys();
-		// Keep relative mouse (game capture) — move soft UI cursor with deltas.
-		// Absolute mode on some builds shows a stuck OS arrow and eats movement.
+		// Relative capture: engine keeps sending deltas via CursorRelative every frame
 		Input()->MouseModeRelative();
 
-		// Put soft cursor in the center of the panel
 		const CUIRect *pScreen = Ui()->Screen();
 		if(pScreen && pScreen->w > 1.f && pScreen->h > 1.f)
 		{
-			const vec2 TargetUi(pScreen->w * 0.5f, pScreen->h * 0.5f);
-			const vec2 Cur = Ui()->MousePos();
-			Ui()->OnCursorMove(TargetUi.x - Cur.x, TargetUi.y - Cur.y);
+			m_MenuCursorMax = vec2(pScreen->w, pScreen->h);
+			m_MenuCursor = vec2(pScreen->w * 0.5f, pScreen->h * 0.5f);
 		}
+		else
+		{
+			m_MenuCursorMax = vec2(1920.f, 1080.f);
+			m_MenuCursor = m_MenuCursorMax * 0.5f;
+		}
+
+		// Sync UI mouse to our cursor so buttons hit-test correctly
+		const vec2 Cur = Ui()->MousePos();
+		Ui()->OnCursorMove(m_MenuCursor.x - Cur.x, m_MenuCursor.y - Cur.y);
 	}
 	else
 	{
@@ -83,11 +89,34 @@ bool CFreezeAssist::OnCursorMove(float x, float y, IInput::ECursorType CursorTyp
 	if(!m_MenuOpen)
 		return false;
 
-	// Convert engine deltas/absolute into UI space, then move the soft cursor
+	// Keep a copy of the raw engine deltas (before convert)
+	const float RawX = x;
+	const float RawY = y;
+
 	Ui()->ConvertMouseMove(&x, &y, CursorType);
-	if(x != 0.0f || y != 0.0f)
-		Ui()->OnCursorMove(x, y);
-	return true; // block Controls aiming while panel is open
+
+	// If convert wiped the move but raw had motion, fall back to scaled raw
+	if(x == 0.0f && y == 0.0f && (RawX != 0.0f || RawY != 0.0f))
+	{
+		x = RawX;
+		y = RawY;
+	}
+
+	// Aim sensitivity is often tiny for UI — boost so the cursor is clearly movable
+	x *= 2.5f;
+	y *= 2.5f;
+
+	if(x == 0.0f && y == 0.0f)
+		return true;
+
+	// Track our own cursor and clamp to the screen
+	m_MenuCursor.x = std::clamp(m_MenuCursor.x + x, 0.0f, m_MenuCursorMax.x);
+	m_MenuCursor.y = std::clamp(m_MenuCursor.y + y, 0.0f, m_MenuCursorMax.y);
+
+	// Force UI mouse to match (hit-testing for checkboxes/sliders)
+	const vec2 Cur = Ui()->MousePos();
+	Ui()->OnCursorMove(m_MenuCursor.x - Cur.x, m_MenuCursor.y - Cur.y);
+	return true; // block Controls from aiming
 }
 
 bool CFreezeAssist::OnInput(const IInput::CEvent &Event)
@@ -234,7 +263,22 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	// Soft hold — short, so it feels like a quick human correction
+	// One step from freeze edge (~half tile). Farther than this → do nothing.
+	const float SafeDist = 28.0f;
+	const float TriggerDist = std::min((float)g_Config.m_TcAvoidRadius, 48.0f);
+	const int Lookahead = std::min(g_Config.m_TcAvoidLookahead, 5);
+
+	const SThreat Threat = EvaluateThreat(Pos, Vel, TriggerDist, (float)Lookahead);
+	m_LastThreat = Threat;
+
+	// Already a step away — stand, do not run off for hundreds of blocks
+	if(!Threat.m_Valid || Threat.m_Dist >= SafeDist)
+	{
+		m_AvoidDir = 0;
+		return;
+	}
+
+	// Short hold only while still inside the danger zone
 	if(m_AvoidDir != 0 && Now < m_AvoidHoldUntil)
 	{
 		Input.m_Direction = m_AvoidDir;
@@ -248,23 +292,13 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
-	const SThreat Threat = EvaluateThreat(Pos, Vel, (float)g_Config.m_TcAvoidRadius, (float)g_Config.m_TcAvoidLookahead);
-	m_LastThreat = Threat;
-	if(!Threat.m_Valid)
-	{
-		m_AvoidDir = 0;
-		return;
-	}
-
 	const float SpeedX = std::fabs(Vel.x);
 	const float MinSpeed = (float)g_Config.m_TcAvoidMinSpeed / 50.0f;
-	// Legit: only step in when clearly closing on freeze or already pressing into it
-	const bool ClosingIn = Threat.m_Approach > 22.0f || Threat.m_Dist < g_Config.m_TcAvoidRadius * 0.42f;
-	const bool FastEnough = SpeedX >= MinSpeed;
+	const bool ClosingIn = Threat.m_Approach > 10.0f || Threat.m_Dist < SafeDist * 0.75f;
+	const bool FastEnough = SpeedX >= MinSpeed * 0.3f;
 	const bool PressingInto =
 		(Input.m_Direction > 0 && Threat.m_EscapeDir < 0) ||
 		(Input.m_Direction < 0 && Threat.m_EscapeDir > 0);
-	// If player already strafes away — do nothing (looks human)
 	const bool AlreadyEscaping =
 		(Input.m_Direction > 0 && Threat.m_EscapeDir > 0) ||
 		(Input.m_Direction < 0 && Threat.m_EscapeDir < 0);
@@ -285,9 +319,12 @@ void CFreezeAssist::ModuleAvoidFreeze(vec2 Pos, vec2 Vel, bool AlreadyFrozen)
 		return;
 	}
 
+	// Tiny step off the edge, then stop (max ~70ms)
 	m_AvoidDir = Threat.m_EscapeDir;
-	m_AvoidHoldUntil = Now + g_Config.m_TcAvoidHoldMs / 1000.0f;
-	m_AvoidCooldownUntil = m_AvoidHoldUntil + g_Config.m_TcAvoidCooldownMs / 1000.0f;
+	const float HoldSec = std::min(g_Config.m_TcAvoidHoldMs, 70) / 1000.0f;
+	const float CoolSec = std::max(g_Config.m_TcAvoidCooldownMs, 100) / 1000.0f;
+	m_AvoidHoldUntil = Now + HoldSec;
+	m_AvoidCooldownUntil = m_AvoidHoldUntil + CoolSec;
 	Input.m_Direction = m_AvoidDir;
 	m_AvoidActive = true;
 }
@@ -608,13 +645,25 @@ void CFreezeAssist::OnRender()
 
 	if(m_MenuOpen)
 	{
+		// Refresh bounds in case of resize
+		const CUIRect Screen = *Ui()->Screen();
+		m_MenuCursorMax = vec2(Screen.w, Screen.h);
+		m_MenuCursor.x = std::clamp(m_MenuCursor.x, 0.0f, m_MenuCursorMax.x);
+		m_MenuCursor.y = std::clamp(m_MenuCursor.y, 0.0f, m_MenuCursorMax.y);
+
+		// Keep UI mouse in sync every frame (some code resets it)
+		{
+			const vec2 Cur = Ui()->MousePos();
+			if(std::fabs(Cur.x - m_MenuCursor.x) > 0.5f || std::fabs(Cur.y - m_MenuCursor.y) > 0.5f)
+				Ui()->OnCursorMove(m_MenuCursor.x - Cur.x, m_MenuCursor.y - Cur.y);
+		}
+
 		Ui()->MapScreen();
 		Ui()->StartCheck();
-		const CUIRect Screen = *Ui()->Screen();
 		RenderMenu(Screen);
 		Ui()->RenderPopupMenus();
-		// Soft cursor follows relative mouse deltas via OnCursorMove
-		RenderTools()->RenderCursor(Ui()->MousePos(), 24.0f);
+		// Draw at our tracked position (not a stale Ui mouse)
+		RenderTools()->RenderCursor(m_MenuCursor, 24.0f);
 		Ui()->FinishCheck();
 		return;
 	}

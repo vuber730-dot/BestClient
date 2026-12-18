@@ -24,6 +24,9 @@ private:
 	bool m_MenuOpen = false;
 	bool m_MouseUnlocked = false;
 	std::optional<vec2> m_LastUiMousePos;
+	// Own menu cursor (UI coords) — updated from mouse deltas so it always moves
+	vec2 m_MenuCursor = vec2(0.f, 0.f);
+	vec2 m_MenuCursorMax = vec2(1.f, 1.f);
 
 	// Avoid Freeze
 	int m_AvoidDir = 0;
