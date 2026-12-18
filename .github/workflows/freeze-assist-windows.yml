@@ -1,0 +1,105 @@
+name: Build Freeze Assist (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'CMakeLists.txt'
+      - 'src/engine/shared/config_variables.h'
+      - 'src/game/client/gameclient.cpp'
+      - 'src/game/client/gameclient.h'
+      - 'src/game/client/components/bestclient/freeze_assist.cpp'
+      - 'src/game/client/components/bestclient/freeze_assist.h'
+      - '.github/workflows/freeze-assist-windows.yml'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_HTTP_MULTIPLEXING: false
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Ensure ddnet-libs present
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "ddnet-libs/sdl")) {
+            Write-Host "ddnet-libs missing, cloning..."
+            if (Test-Path "ddnet-libs") { Remove-Item -Recurse -Force ddnet-libs }
+            git clone --depth 1 https://github.com/ddnet/ddnet-libs.git ddnet-libs
+          } else {
+            Write-Host "ddnet-libs OK"
+          }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          cmake --version
+          git --version
+          cargo --version
+          rustc --version
+          python --version
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -A x64
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=.
+          -DDEV=OFF
+          -DCLIENT=ON
+          -DSERVER=OFF
+          -DTOOLS=OFF
+          -DVIDEORECORDER=OFF
+          -DVULKAN=OFF
+          -DDISCORD=OFF
+          -DPREFER_BUNDLED_LIBS=ON
+
+      - name: Build client
+        shell: pwsh
+        run: cmake --build build --config Release --target game-client --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target package_default --parallel
+          Get-ChildItem build -Recurse -Filter "*.exe" | Select-Object FullName, Length
+          Get-ChildItem build -Filter "*.zip" | Select-Object Name, Length
+
+      - name: Upload ZIP package
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreezeAssist-Windows-x64
+          path: |
+            build/*.zip
+            build/DDNet.exe
+            build/**/DDNet.exe
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload EXE only
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreezeAssist-DDNet-exe
+          path: |
+            build/DDNet.exe
+            build/**/DDNet.exe
+          if-no-files-found: warn
+          retention-days: 14
